@@ -653,7 +653,6 @@ function ReleaseAll()
 	end
 end
 
-function DetectLanes(verbose)
 	
 function DetectLanes(verbose)
     local pg = LP:FindFirstChild("PlayerGui")
@@ -799,6 +798,20 @@ function DetectLanes(verbose)
     if verbose then
         Notif("Mode terdeteksi: " .. modeNames[#Lanes])
     end
+
+    print("========== LANE DETECTED ==========")
+    print("Mode:", modeNames[#Lanes])
+    print("Jumlah lane:", #Lanes)
+
+    for i, ln in ipairs(Lanes) do
+        print(i, ln.key.Name, math.floor(ln.x), math.floor(ln.y))
+    end
+
+    print("===================================")
+
+    return true
+end
+
 
     print("========== LANE DETECTED ==========")
     print("Mode:", modeNames[#Lanes])
