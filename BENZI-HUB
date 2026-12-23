@@ -654,82 +654,165 @@ function ReleaseAll()
 end
 
 function DetectLanes(verbose)
-	local pg = LP:FindFirstChild("PlayerGui")
-	if not pg then return false end
-	local found = {}
-	for _, o in ipairs(pg:GetDescendants()) do
-		if o:IsA("TextLabel") or o:IsA("TextButton") then
-			local t = (o.Text:gsub("%s", ""))
-			if #t == 1 then
-				local key = CharToKey(t)
-				if key and o.AbsoluteSize.X > 4 and IsShown(o) then
-					local off = GuiOffset(o)
-					found[#found + 1] = {
-						ch = o, key = key, off = off,
-						x = o.AbsolutePosition.X + o.AbsoluteSize.X * 0.5,
-						y = o.AbsolutePosition.Y + off + o.AbsoluteSize.Y * 0.5,
-					}
-				end
-			end
-		end
-	end
-	table.sort(found, function(a, b) return a.y < b.y end)
-	local best
-	local i = 1
-	while i <= #found do
-		local group = {found[i]}
-		local j = i + 1
-		while j <= #found and math.abs(found[j].y - found[i].y) <= 14 do
-			group[#group + 1] = found[j]
-			j = j + 1
-		end
-		table.sort(group, function(a, b) return a.x < b.x end)
-		local dedup = {}
-		for _, g in ipairs(group) do
-			local last = dedup[#dedup]
-			if not last or math.abs(g.x - last.x) >= 20 then dedup[#dedup + 1] = g end
-		end
-		if #dedup >= 3 and #dedup <= 9 then
-			if not best or #dedup > #best or (#dedup == #best and dedup[1].y > best[1].y) then
-				best = dedup
-			end
-		end
-		i = j
-	end
-	ReleaseAll()
-	Lanes = {}
-	if not best then
-		if verbose then Notif("Lane tidak ketemu") end
-		return false
-	end
-	for _, g in ipairs(best) do
-		Lanes[#Lanes + 1] = {ch = g.ch, key = g.key, off = g.off, x = g.x, y = g.y, token = 0, down = false, lastPress = 0}
-	end
-	if #Lanes >= 2 then
-		local diffs = {}
-		for k = 2, #Lanes do diffs[#diffs + 1] = Lanes[k].x - Lanes[k - 1].x end
-		table.sort(diffs)
-		LaneTol = math.max(diffs[math.ceil(#diffs / 2)] * 0.48, 10)
-	end
-	if verbose then Notif("Lanes: " .. #Lanes) end
-	return true
+	
+function DetectLanes(verbose)
+    local pg = LP:FindFirstChild("PlayerGui")
+    if not pg then return false end
+
+    local groups = {}
+
+    -- Ambil label tombol hanya dari HitContainer
+    for _, o in ipairs(pg:GetDescendants()) do
+        if o:IsA("TextLabel") or o:IsA("TextButton") then
+            local parent = o.Parent
+            local t = o.Text:gsub("%s", "")
+            
+            if parent
+                and parent.Name == "HitContainer"
+                and #t == 1
+                and CharToKey(t)
+                and o.AbsoluteSize.X > 4
+                and IsShown(o) then
+
+                groups[parent] = groups[parent] or {}
+
+                local off = GuiOffset(o)
+                table.insert(groups[parent], {
+                    ch = o,
+                    key = CharToKey(t),
+                    off = off,
+                    x = o.AbsolutePosition.X + o.AbsoluteSize.X * 0.5,
+                    y = o.AbsolutePosition.Y + off + o.AbsoluteSize.Y * 0.5,
+                })
+            end
+        end
+    end
+
+    local best = nil
+    local bestScore = -math.huge
+
+    -- Cari satu baris lane yang valid
+    for parent, items in pairs(groups) do
+        table.sort(items, function(a, b)
+            return a.x < b.x
+        end)
+
+        -- Hilangkan label duplikat yang terlalu berdekatan
+        local unique = {}
+        for _, item in ipairs(items) do
+            local last = unique[#unique]
+            if not last or math.abs(item.x - last.x) >= 20 then
+                table.insert(unique, item)
+            end
+        end
+
+        -- Mode yang didukung: 2, 3, 4, 5, dan 6 lane
+        local count = #unique
+
+        if count >= 2 and count <= 6 then
+            local minY, maxY = math.huge, -math.huge
+            local diffs = {}
+
+            for _, item in ipairs(unique) do
+                minY = math.min(minY, item.y)
+                maxY = math.max(maxY, item.y)
+            end
+
+            -- Pastikan semua label berada dalam satu baris
+            if maxY - minY <= 14 then
+                for i = 2, count do
+                    diffs[#diffs + 1] = unique[i].x - unique[i - 1].x
+                end
+
+                table.sort(diffs)
+
+                local spacing = diffs[math.ceil(#diffs / 2)]
+                local uniform = spacing > 20
+
+                for _, d in ipairs(diffs) do
+                    if d < spacing * 0.65 or d > spacing * 1.35 then
+                        uniform = false
+                        break
+                    end
+                end
+
+                if uniform then
+                    -- Utamakan HitContainer dengan jumlah lane valid
+                    local score = count * 100 + spacing
+
+                    if score > bestScore then
+                        bestScore = score
+                        best = unique
+                    end
+                end
+            end
+        end
+    end
+
+    ReleaseAll()
+    Lanes = {}
+
+    if not best then
+        if verbose then
+            Notif("Lane tidak ditemukan (2-6 Key)")
+        end
+        return false
+    end
+
+    for _, g in ipairs(best) do
+        Lanes[#Lanes + 1] = {
+            ch = g.ch,
+            key = g.key,
+            off = g.off,
+            x = g.x,
+            y = g.y,
+            token = 0,
+            down = false,
+            lastPress = 0,
+            holdBusy = false,
+        }
+    end
+
+    -- Hitung toleransi berdasarkan jarak antar lane
+    if #Lanes >= 2 then
+        local diffs = {}
+
+        for i = 2, #Lanes do
+            diffs[#diffs + 1] = Lanes[i].x - Lanes[i - 1].x
+        end
+
+        table.sort(diffs)
+        LaneTol = math.max(
+            diffs[math.ceil(#diffs / 2)] * 0.48,
+            10
+        )
+    end
+
+    local modeNames = {
+        [2] = "2-Key",
+        [3] = "3-Key",
+        [4] = "4-Key",
+        [5] = "5-Key",
+        [6] = "6-Key / Double Pedal",
+    }
+
+    if verbose then
+        Notif("Mode terdeteksi: " .. modeNames[#Lanes])
+    end
+
+    print("========== LANE DETECTED ==========")
+    print("Mode:", modeNames[#Lanes])
+    print("Jumlah lane:", #Lanes)
+
+    for i, ln in ipairs(Lanes) do
+        print(i, ln.key.Name, math.floor(ln.x), math.floor(ln.y))
+    end
+
+    print("===================================")
+
+    return true
 end
 
-local function LanesInvalid()
-	for _, ln in ipairs(Lanes) do
-		if not ln.ch.Parent or not IsShown(ln.ch) then return true end
-	end
-	return false
-end
-
-local function NearestLane(cx)
-	local best, bd = nil, LaneTol
-	for _, ln in ipairs(Lanes) do
-		local d = math.abs(cx - ln.x)
-		if d <= bd then best, bd = ln, d end
-	end
-	return best
-end
 
 -- ========== NOTE TRACKING (strict) ==========
 local function IsLikelyNote(o)
