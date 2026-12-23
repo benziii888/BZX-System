@@ -654,112 +654,93 @@ function ReleaseAll()
 end
 
 	
+
 function DetectLanes(verbose)
     local pg = LP:FindFirstChild("PlayerGui")
     if not pg then return false end
 
-    local groups = {}
+    local track = pg:FindFirstChild("NoteLaneUI", true)
+    if not track then
+        if verbose then Notif("NoteLaneUI tidak ditemukan") end
+        return false
+    end
 
-    -- Ambil label tombol hanya dari HitContainer
-    for _, o in ipairs(pg:GetDescendants()) do
+    track = track:FindFirstChild("Track")
+    if not track then
+        if verbose then Notif("Track tidak ditemukan") end
+        return false
+    end
+
+    local container = track:FindFirstChild("HitContainer")
+    if not container then
+        if verbose then Notif("HitContainer tidak ditemukan") end
+        return false
+    end
+
+    local found = {}
+    local validKeys = {
+        Z = true, X = true, C = true,
+        N = true, M = true, [","] = true
+    }
+
+    for _, o in ipairs(container:GetDescendants()) do
         if o:IsA("TextLabel") or o:IsA("TextButton") then
-            local parent = o.Parent
-            local t = o.Text:gsub("%s", "")
-            
-            if parent
-                and parent.Name == "HitContainer"
-                and #t == 1
-                and CharToKey(t)
-                and o.AbsoluteSize.X > 4
-                and IsShown(o) then
+            local t = o.Text:gsub("%s+", ""):upper()
 
-                groups[parent] = groups[parent] or {}
-
+            if validKeys[t] and IsShown(o) then
                 local off = GuiOffset(o)
-                table.insert(groups[parent], {
+                table.insert(found, {
                     ch = o,
                     key = CharToKey(t),
                     off = off,
                     x = o.AbsolutePosition.X + o.AbsoluteSize.X * 0.5,
-                    y = o.AbsolutePosition.Y + off + o.AbsoluteSize.Y * 0.5,
+                    y = o.AbsolutePosition.Y + off + o.AbsoluteSize.Y * 0.5
                 })
             end
         end
     end
 
-    local best = nil
-    local bestScore = -math.huge
+    table.sort(found, function(a, b)
+        return a.x < b.x
+    end)
 
-    -- Cari satu baris lane yang valid
-    for parent, items in pairs(groups) do
-        table.sort(items, function(a, b)
-            return a.x < b.x
-        end)
-
-        -- Hilangkan label duplikat yang terlalu berdekatan
-        local unique = {}
-        for _, item in ipairs(items) do
-            local last = unique[#unique]
-            if not last or math.abs(item.x - last.x) >= 20 then
-                table.insert(unique, item)
-            end
+    -- Hapus duplikat
+    local unique = {}
+    for _, item in ipairs(found) do
+        local last = unique[#unique]
+        if not last or math.abs(item.x - last.x) > 20 then
+            table.insert(unique, item)
         end
+    end
 
-        -- Mode yang didukung: 2, 3, 4, 5, dan 6 lane
-        local count = #unique
+    if #unique < 2 or #unique > 6 then
+        if verbose then
+            Notif("Jumlah lane tidak valid: " .. #unique)
+        end
+        return false
+    end
 
-        if count >= 2 and count <= 6 then
-            local minY, maxY = math.huge, -math.huge
-            local diffs = {}
+    -- Validasi jarak horizontal
+    local diffs = {}
+    for i = 2, #unique do
+        diffs[#diffs + 1] = unique[i].x - unique[i - 1].x
+    end
 
-            for _, item in ipairs(unique) do
-                minY = math.min(minY, item.y)
-                maxY = math.max(maxY, item.y)
-            end
+    table.sort(diffs)
+    local spacing = diffs[math.ceil(#diffs / 2)]
 
-            -- Pastikan semua label berada dalam satu baris
-            if maxY - minY <= 14 then
-                for i = 2, count do
-                    diffs[#diffs + 1] = unique[i].x - unique[i - 1].x
-                end
-
-                table.sort(diffs)
-
-                local spacing = diffs[math.ceil(#diffs / 2)]
-                local uniform = spacing > 20
-
-                for _, d in ipairs(diffs) do
-                    if d < spacing * 0.65 or d > spacing * 1.35 then
-                        uniform = false
-                        break
-                    end
-                end
-
-                if uniform then
-                    -- Utamakan HitContainer dengan jumlah lane valid
-                    local score = count * 100 + spacing
-
-                    if score > bestScore then
-                        bestScore = score
-                        best = unique
-                    end
-                end
-            end
+    for _, d in ipairs(diffs) do
+        if d < spacing * 0.60 or d > spacing * 1.40 then
+            if verbose then Notif("Posisi lane tidak konsisten") end
+            return false
         end
     end
 
     ReleaseAll()
     Lanes = {}
 
-    if not best then
-        if verbose then
-            Notif("Lane tidak ditemukan (2-6 Key)")
-        end
-        return false
-    end
-
-    for _, g in ipairs(best) do
-        Lanes[#Lanes + 1] = {
+    for _, g in ipairs(unique) do
+        table.insert(Lanes, {
             ch = g.ch,
             key = g.key,
             off = g.off,
@@ -768,51 +749,36 @@ function DetectLanes(verbose)
             token = 0,
             down = false,
             lastPress = 0,
-            holdBusy = false,
-        }
+            holdBusy = false
+        })
     end
 
-    -- Hitung toleransi berdasarkan jarak antar lane
-    if #Lanes >= 2 then
-        local diffs = {}
+    LaneTol = math.max(spacing * 0.48, 10)
 
-        for i = 2, #Lanes do
-            diffs[#diffs + 1] = Lanes[i].x - Lanes[i - 1].x
-        end
-
-        table.sort(diffs)
-        LaneTol = math.max(
-            diffs[math.ceil(#diffs / 2)] * 0.48,
-            10
-        )
-    end
-
-    local modeNames = {
+    local modes = {
         [2] = "2-Key",
         [3] = "3-Key",
         [4] = "4-Key",
         [5] = "5-Key",
-        [6] = "6-Key / Double Pedal",
+        [6] = "Double Pedal"
     }
 
-    if verbose then
-        Notif("Mode terdeteksi: " .. modeNames[#Lanes])
-    end
-
-    print("========== LANE DETECTED ==========")
-    print("Mode:", modeNames[#Lanes])
-    print("Jumlah lane:", #Lanes)
+    print("===== BZX LANE DETECTION =====")
+    print("Mode:", modes[#Lanes])
+    print("Jumlah:", #Lanes)
 
     for i, ln in ipairs(Lanes) do
-        print(i, ln.key.Name, math.floor(ln.x), math.floor(ln.y))
+        print(i, ln.key.Name, ln.x, ln.y)
     end
 
-    print("===================================")
+    print("==============================")
+
+    if verbose then
+        Notif("Terdeteksi " .. modes[#Lanes])
+    end
 
     return true
 end
-
-
 
 -- ========== NOTE TRACKING (strict) ==========
 local function IsLikelyNote(o)
