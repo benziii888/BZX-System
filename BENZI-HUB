@@ -1,1 +1,1583 @@
+--[[ BZX HUB - Rhythm System V3
+	P            = toggle Auto Play ON/OFF
+	RightControl = show / hide panel   (RightShift dipakai game untuk Free Play)
+]]
 
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RS = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+local VIM = game:GetService("VirtualInputManager")
+local HttpService = game:GetService("HttpService")
+local GuiService = game:GetService("GuiService")
+local CoreGui = game:GetService("CoreGui")
+
+local LP = Players.LocalPlayer
+local Cam = workspace.CurrentCamera
+
+local S = {
+	-- auto play
+	Auto = false,
+	Judge = 1,            -- 1 Perfect, 2 Great, 3 Good, 4 Random
+	PerfPct = 70, GreatPct = 25,
+	Holds = true,
+	-- timing
+	LeadMs = 0, LineOffset = 0, Humanize = 4,
+	GreatMs = 45, GoodMs = 80, TapMs = 45,
+	-- anti lag
+	NoPost = false, NoShadows = false, LowQuality = false,
+	NoParticles = false, SmoothMat = false, NoDecals = false,
+	HideOthers = false, No3D = false,
+	FPSUnlock = false, FPSCap = 0,
+	AutoClean = false,
+	-- debug
+	Overlay = false,
+	Panel = true,
+}
+
+local JUDGE_NAMES = {"Perfect", "Great", "Good", "Random"}
+
+local ConfigFolder = "BZX_Rhythm_Configs"
+local ConfigNameBox
+local CurrentBuild
+local AutoSet
+
+pcall(function()
+	if CoreGui:FindFirstChild("RS3_Hub") then CoreGui.RS3_Hub:Destroy() end
+end)
+
+-- ========== THEME ==========
+local T = {
+	Panel     = Color3.fromRGB(24, 24, 26),
+	PanelT    = 0.12,
+	Row       = Color3.fromRGB(48, 48, 50),
+	RowT      = 0.35,
+	RowHover  = Color3.fromRGB(62, 62, 66),
+	Text      = Color3.fromRGB(255, 255, 255),
+	SubText   = Color3.fromRGB(150, 150, 156),
+	SwitchOff = Color3.fromRGB(36, 36, 40),
+	SwitchOn  = Color3.fromRGB(92, 92, 98),
+	KnobOff   = Color3.fromRGB(190, 190, 196),
+	KnobOn    = Color3.fromRGB(255, 255, 255),
+	Accent    = Color3.fromRGB(240, 240, 245),
+	Track     = Color3.fromRGB(60, 60, 66),
+}
+
+local function Tw(o, t, props)
+	TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+
+-- ========== GUI ==========
+local SG = Instance.new("ScreenGui")
+SG.Name = "RS3_Hub"
+SG.ResetOnSpawn = false
+SG.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+SG.IgnoreGuiInset = true
+SG.DisplayOrder = 999999999
+SG.Parent = CoreGui
+
+local FULL_SIZE = UDim2.new(0, 620, 0, 440)
+
+local Main = Instance.new("Frame")
+Main.Size = FULL_SIZE
+Main.Position = UDim2.new(0.5, -310, 0.5, -220)
+Main.BackgroundColor3 = T.Panel
+Main.BackgroundTransparency = T.PanelT
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.Draggable = true
+Main.ClipsDescendants = true
+Main.Parent = SG
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 14)
+do
+	local st = Instance.new("UIStroke")
+	st.Color = Color3.fromRGB(255, 255, 255)
+	st.Transparency = 0.9
+	st.Thickness = 1
+	st.Parent = Main
+end
+
+local TitleBar = Instance.new("Frame")
+TitleBar.Size = UDim2.new(1, 0, 0, 52)
+TitleBar.BackgroundTransparency = 1
+TitleBar.BorderSizePixel = 0
+TitleBar.Parent = Main
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -140, 0, 22)
+Title.Position = UDim2.new(0, 18, 0, 8)
+Title.BackgroundTransparency = 1
+Title.Text = "BZX HUB"
+Title.TextColor3 = T.Text
+Title.TextSize = 15
+Title.Font = Enum.Font.GothamBold
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = TitleBar
+
+local SubTitle = Instance.new("TextLabel")
+SubTitle.Size = UDim2.new(1, -140, 0, 16)
+SubTitle.Position = UDim2.new(0, 18, 0, 29)
+SubTitle.BackgroundTransparency = 1
+SubTitle.Text = "Rhythm System V3"
+SubTitle.TextColor3 = T.SubText
+SubTitle.TextSize = 12
+SubTitle.Font = Enum.Font.Gotham
+SubTitle.TextXAlignment = Enum.TextXAlignment.Left
+SubTitle.Parent = TitleBar
+
+local function TitleBtn(txt, xOff)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0, 28, 0, 28)
+	b.Position = UDim2.new(1, xOff, 0, 12)
+	b.BackgroundTransparency = 1
+	b.Text = txt
+	b.TextColor3 = T.SubText
+	b.TextSize = 20
+	b.Font = Enum.Font.GothamBold
+	b.AutoButtonColor = false
+	b.BorderSizePixel = 0
+	b.Parent = TitleBar
+	b.MouseEnter:Connect(function() Tw(b, 0.12, {TextColor3 = T.Text}) end)
+	b.MouseLeave:Connect(function() Tw(b, 0.12, {TextColor3 = T.SubText}) end)
+	return b
+end
+
+local Close = TitleBtn("×", -40)
+local Minimize = TitleBtn("–", -72)
+
+local Side = Instance.new("Frame")
+Side.Size = UDim2.new(0, 156, 1, -70)
+Side.Position = UDim2.new(0, 12, 0, 58)
+Side.BackgroundTransparency = 1
+Side.BorderSizePixel = 0
+Side.Parent = Main
+
+local PageTitle = Instance.new("TextLabel")
+PageTitle.Size = UDim2.new(1, -196, 0, 34)
+PageTitle.Position = UDim2.new(0, 182, 0, 54)
+PageTitle.BackgroundTransparency = 1
+PageTitle.Text = "Auto Play"
+PageTitle.TextColor3 = T.Text
+PageTitle.TextSize = 26
+PageTitle.Font = Enum.Font.GothamBold
+PageTitle.TextXAlignment = Enum.TextXAlignment.Left
+PageTitle.Parent = Main
+
+local Content = Instance.new("ScrollingFrame")
+Content.Size = UDim2.new(1, -194, 1, -104)
+Content.Position = UDim2.new(0, 182, 0, 94)
+Content.BackgroundTransparency = 1
+Content.BorderSizePixel = 0
+Content.ScrollBarThickness = 3
+Content.ScrollBarImageColor3 = Color3.fromRGB(120, 120, 126)
+Content.CanvasSize = UDim2.new(0, 0, 0, 0)
+Content.Parent = Main
+
+local Layout = Instance.new("UIListLayout")
+Layout.SortOrder = Enum.SortOrder.LayoutOrder
+Layout.Padding = UDim.new(0, 6)
+Layout.Parent = Content
+
+Layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
+end)
+
+local minimized = false
+Close.MouseButton1Click:Connect(function()
+	Main.Visible = false
+	S.Panel = false
+end)
+Minimize.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	Side.Visible = not minimized
+	PageTitle.Visible = not minimized
+	Content.Visible = not minimized
+	Tw(Main, 0.2, {Size = minimized and UDim2.new(0, 620, 0, 52) or FULL_SIZE})
+end)
+
+-- Search box (sidebar)
+local SearchFrame = Instance.new("Frame")
+SearchFrame.Size = UDim2.new(1, 0, 0, 36)
+SearchFrame.BackgroundColor3 = T.Row
+SearchFrame.BackgroundTransparency = T.RowT
+SearchFrame.BorderSizePixel = 0
+SearchFrame.Parent = Side
+Instance.new("UICorner", SearchFrame).CornerRadius = UDim.new(0, 8)
+
+local SearchIcon = Instance.new("TextLabel")
+SearchIcon.Size = UDim2.new(0, 26, 1, 0)
+SearchIcon.Position = UDim2.new(0, 8, 0, 0)
+SearchIcon.BackgroundTransparency = 1
+SearchIcon.Text = "🔍"
+SearchIcon.TextColor3 = T.SubText
+SearchIcon.TextSize = 13
+SearchIcon.Font = Enum.Font.Gotham
+SearchIcon.Parent = SearchFrame
+
+local SearchBox = Instance.new("TextBox")
+SearchBox.Size = UDim2.new(1, -40, 1, 0)
+SearchBox.Position = UDim2.new(0, 34, 0, 0)
+SearchBox.BackgroundTransparency = 1
+SearchBox.Text = ""
+SearchBox.PlaceholderText = "Search..."
+SearchBox.PlaceholderColor3 = T.SubText
+SearchBox.TextColor3 = T.Text
+SearchBox.TextSize = 13
+SearchBox.Font = Enum.Font.GothamMedium
+SearchBox.TextXAlignment = Enum.TextXAlignment.Left
+SearchBox.ClearTextOnFocus = false
+SearchBox.Parent = SearchFrame
+
+SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+	local q = SearchBox.Text:lower()
+	for _, c in ipairs(Content:GetChildren()) do
+		if c:IsA("GuiObject") then
+			if q == "" then
+				c.Visible = true
+			elseif c.Name == "__sec" then
+				c.Visible = false
+			else
+				c.Visible = c.Name:lower():find(q, 1, true) ~= nil
+			end
+		end
+	end
+end)
+
+-- Floating status (top-left, under the coin counter)
+local Status = Instance.new("Frame")
+Status.Size = UDim2.new(0, 250, 0, 30)
+Status.Position = UDim2.new(0, 14, 0, 132)
+Status.BackgroundColor3 = T.Panel
+Status.BackgroundTransparency = T.PanelT
+Status.BorderSizePixel = 0
+Status.Parent = SG
+Instance.new("UICorner", Status).CornerRadius = UDim.new(0, 8)
+
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size = UDim2.new(1, -16, 1, 0)
+StatusLabel.Position = UDim2.new(0, 10, 0, 0)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Text = "Auto: OFF  [P]"
+StatusLabel.TextColor3 = T.Text
+StatusLabel.TextSize = 12
+StatusLabel.Font = Enum.Font.GothamMedium
+StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+StatusLabel.Parent = Status
+
+-- Debug overlay holder (does not block input)
+local OverlayHolder = Instance.new("Frame")
+OverlayHolder.Size = UDim2.new(1, 0, 1, 0)
+OverlayHolder.BackgroundTransparency = 1
+OverlayHolder.BorderSizePixel = 0
+OverlayHolder.Active = false
+OverlayHolder.Parent = SG
+
+-- ========== UI HELPERS ==========
+local function Row(name, h)
+	local f = Instance.new("Frame")
+	f.Name = name
+	f.Size = UDim2.new(1, -6, 0, h)
+	f.BackgroundColor3 = T.Row
+	f.BackgroundTransparency = T.RowT
+	f.BorderSizePixel = 0
+	f.Parent = Content
+	Instance.new("UICorner", f).CornerRadius = UDim.new(0, 8)
+	return f
+end
+
+local function Section(txt)
+	local f = Row("__sec", 40)
+
+	local t = Instance.new("TextLabel")
+	t.Size = UDim2.new(1, -50, 1, -2)
+	t.Position = UDim2.new(0, 14, 0, 0)
+	t.BackgroundTransparency = 1
+	t.Text = txt
+	t.TextColor3 = T.Text
+	t.TextSize = 14
+	t.Font = Enum.Font.GothamMedium
+	t.TextXAlignment = Enum.TextXAlignment.Left
+	t.Parent = f
+
+	local ch = Instance.new("TextLabel")
+	ch.Size = UDim2.new(0, 20, 1, -2)
+	ch.Position = UDim2.new(1, -32, 0, 0)
+	ch.BackgroundTransparency = 1
+	ch.Text = "⌄"
+	ch.TextColor3 = T.Text
+	ch.TextSize = 18
+	ch.Font = Enum.Font.GothamBold
+	ch.Parent = f
+
+	local line = Instance.new("Frame")
+	line.Size = UDim2.new(1, -24, 0, 2)
+	line.Position = UDim2.new(0, 12, 1, -2)
+	line.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	line.BorderSizePixel = 0
+	line.Parent = f
+	local g = Instance.new("UIGradient")
+	g.Transparency = NumberSequence.new{
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.15, 0.1),
+		NumberSequenceKeypoint.new(0.85, 0.1),
+		NumberSequenceKeypoint.new(1, 1),
+	}
+	g.Parent = line
+end
+
+-- Toggle returns a setter so code (e.g. the P hotkey) can sync the switch visually
+local function Toggle(name, def, cb)
+	local f = Row(name, 44)
+
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -90, 1, 0)
+	l.Position = UDim2.new(0, 14, 0, 0)
+	l.BackgroundTransparency = 1
+	l.Text = name
+	l.TextColor3 = T.Text
+	l.TextSize = 13
+	l.Font = Enum.Font.GothamMedium
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = f
+
+	local bg = Instance.new("TextButton")
+	bg.Size = UDim2.new(0, 46, 0, 24)
+	bg.Position = UDim2.new(1, -60, 0.5, -12)
+	bg.BackgroundColor3 = def and T.SwitchOn or T.SwitchOff
+	bg.Text = ""
+	bg.AutoButtonColor = false
+	bg.BorderSizePixel = 0
+	bg.Parent = f
+	Instance.new("UICorner", bg).CornerRadius = UDim.new(1, 0)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Thickness = 1.5
+	stroke.Transparency = def and 0.05 or 1
+	stroke.Parent = bg
+
+	local kn = Instance.new("Frame")
+	kn.Size = UDim2.new(0, 16, 0, 16)
+	kn.Position = def and UDim2.new(1, -21, 0.5, -8) or UDim2.new(0, 5, 0.5, -8)
+	kn.BackgroundColor3 = def and T.KnobOn or T.KnobOff
+	kn.BorderSizePixel = 0
+	kn.Parent = bg
+	Instance.new("UICorner", kn).CornerRadius = UDim.new(1, 0)
+
+	local st = def
+
+	local function setState(s, silent)
+		st = s
+		Tw(bg, 0.15, {BackgroundColor3 = st and T.SwitchOn or T.SwitchOff})
+		Tw(stroke, 0.15, {Transparency = st and 0.05 or 1})
+		Tw(kn, 0.15, {
+			Position = st and UDim2.new(1, -21, 0.5, -8) or UDim2.new(0, 5, 0.5, -8),
+			BackgroundColor3 = st and T.KnobOn or T.KnobOff,
+		})
+		if not silent and cb then cb(st) end
+	end
+
+	bg.MouseButton1Click:Connect(function() setState(not st) end)
+
+	return function(s) setState(s, true) end
+end
+
+-- Slider: smooth glide, snapped values, throttled callbacks
+local function Slider(name, min, max, def, cb, flt)
+	local f = Row(name, 62)
+	local range = max - min
+
+	local function fmt(v)
+		return flt and string.format("%.2f", v) or tostring(v)
+	end
+
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(0.6, 0, 0, 20)
+	l.Position = UDim2.new(0, 14, 0, 8)
+	l.BackgroundTransparency = 1
+	l.Text = name
+	l.TextColor3 = T.Text
+	l.TextSize = 13
+	l.Font = Enum.Font.GothamMedium
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = f
+
+	local vl = Instance.new("TextLabel")
+	vl.Size = UDim2.new(0.35, 0, 0, 20)
+	vl.Position = UDim2.new(0.65, -14, 0, 8)
+	vl.BackgroundTransparency = 1
+	vl.Text = fmt(def)
+	vl.TextColor3 = T.SubText
+	vl.TextSize = 12
+	vl.Font = Enum.Font.GothamMedium
+	vl.TextXAlignment = Enum.TextXAlignment.Right
+	vl.Parent = f
+
+	local bg = Instance.new("Frame")
+	bg.Size = UDim2.new(1, -28, 0, 6)
+	bg.Position = UDim2.new(0, 14, 0, 42)
+	bg.BackgroundColor3 = T.Track
+	bg.BorderSizePixel = 0
+	bg.Parent = f
+	Instance.new("UICorner", bg).CornerRadius = UDim.new(1, 0)
+
+	local fill = Instance.new("Frame")
+	fill.BackgroundColor3 = T.Accent
+	fill.BorderSizePixel = 0
+	fill.Parent = bg
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local kn = Instance.new("Frame")
+	kn.AnchorPoint = Vector2.new(0.5, 0.5)
+	kn.Size = UDim2.new(0, 14, 0, 14)
+	kn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	kn.BorderSizePixel = 0
+	kn.ZIndex = 3
+	kn.Parent = bg
+	Instance.new("UICorner", kn).CornerRadius = UDim.new(1, 0)
+
+	local hit = Instance.new("TextButton")
+	hit.Size = UDim2.new(1, -16, 0, 30)
+	hit.Position = UDim2.new(0, 8, 0, 30)
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.AutoButtonColor = false
+	hit.BorderSizePixel = 0
+	hit.ZIndex = 5
+	hit.Parent = f
+
+	local cur = math.clamp((def - min) / range, 0, 1)
+	local tgt = cur
+	local lastVal = def
+	local lastCb = 0
+	local pending = false
+	local dragging = false
+	local moveConn, endConn
+
+	local function setVisual(r)
+		fill.Size = UDim2.new(r, 0, 1, 0)
+		kn.Position = UDim2.new(r, 0, 0.5, 0)
+	end
+	setVisual(cur)
+
+	local glide = RS.RenderStepped:Connect(function(dt)
+		if cur ~= tgt then
+			if math.abs(tgt - cur) < 0.0005 then
+				cur = tgt
+			else
+				cur = cur + (tgt - cur) * math.clamp(dt * 16, 0, 1)
+			end
+			setVisual(cur)
+		end
+	end)
+
+	local function flush()
+		if pending then
+			pending = false
+			lastCb = tick()
+			if cb then cb(lastVal) end
+		end
+	end
+
+	local function setFromX(x)
+		local rr = math.clamp((x - bg.AbsolutePosition.X) / math.max(bg.AbsoluteSize.X, 1), 0, 1)
+		local v = min + rr * range
+		if flt then v = math.floor(v * 100 + 0.5) / 100 else v = math.floor(v + 0.5) end
+		tgt = math.clamp((v - min) / range, 0, 1)
+		vl.Text = fmt(v)
+		if v ~= lastVal then
+			lastVal = v
+			pending = true
+			if tick() - lastCb >= 0.06 then flush() end
+		end
+	end
+
+	local function finish()
+		if not dragging then return end
+		dragging = false
+		Main.Draggable = true
+		if moveConn then moveConn:Disconnect() moveConn = nil end
+		if endConn then endConn:Disconnect() endConn = nil end
+		Tw(kn, 0.12, {Size = UDim2.new(0, 14, 0, 14)})
+		flush()
+	end
+
+	hit.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			Main.Draggable = false
+			Tw(kn, 0.12, {Size = UDim2.new(0, 18, 0, 18)})
+			setFromX(i.Position.X)
+			moveConn = UIS.InputChanged:Connect(function(m)
+				if dragging and (m.UserInputType == Enum.UserInputType.MouseMovement or m.UserInputType == Enum.UserInputType.Touch) then
+					setFromX(m.Position.X)
+				end
+			end)
+			endConn = UIS.InputEnded:Connect(function(e)
+				if e.UserInputType == Enum.UserInputType.MouseButton1 or e.UserInputType == Enum.UserInputType.Touch then
+					finish()
+				end
+			end)
+		end
+	end)
+
+	hit.MouseEnter:Connect(function()
+		if not dragging then Tw(kn, 0.12, {Size = UDim2.new(0, 16, 0, 16)}) end
+	end)
+	hit.MouseLeave:Connect(function()
+		if not dragging then Tw(kn, 0.12, {Size = UDim2.new(0, 14, 0, 14)}) end
+	end)
+
+	f.Destroying:Connect(function()
+		glide:Disconnect()
+		finish()
+	end)
+end
+
+local function Btn(name, cb)
+	local b = Instance.new("TextButton")
+	b.Name = name
+	b.Size = UDim2.new(1, -6, 0, 38)
+	b.BackgroundColor3 = T.Row
+	b.BackgroundTransparency = T.RowT
+	b.Text = name
+	b.TextColor3 = T.Text
+	b.TextSize = 13
+	b.Font = Enum.Font.GothamMedium
+	b.AutoButtonColor = false
+	b.BorderSizePixel = 0
+	b.Parent = Content
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	b.MouseEnter:Connect(function() Tw(b, 0.12, {BackgroundColor3 = T.RowHover}) end)
+	b.MouseLeave:Connect(function() Tw(b, 0.12, {BackgroundColor3 = T.Row}) end)
+	b.MouseButton1Click:Connect(cb)
+end
+
+-- Choice: row with ‹ value › selector
+local function Choice(name, options, def, cb)
+	local f = Row(name, 44)
+	local idx = def
+
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -190, 1, 0)
+	l.Position = UDim2.new(0, 14, 0, 0)
+	l.BackgroundTransparency = 1
+	l.Text = name
+	l.TextColor3 = T.Text
+	l.TextSize = 13
+	l.Font = Enum.Font.GothamMedium
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = f
+
+	local function mk(txt, x)
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(0, 26, 0, 26)
+		b.Position = UDim2.new(1, x, 0.5, -13)
+		b.BackgroundColor3 = T.SwitchOff
+		b.Text = txt
+		b.TextColor3 = T.Text
+		b.TextSize = 16
+		b.Font = Enum.Font.GothamBold
+		b.AutoButtonColor = false
+		b.BorderSizePixel = 0
+		b.Parent = f
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+		b.MouseEnter:Connect(function() Tw(b, 0.12, {BackgroundColor3 = T.RowHover}) end)
+		b.MouseLeave:Connect(function() Tw(b, 0.12, {BackgroundColor3 = T.SwitchOff}) end)
+		return b
+	end
+
+	local prev = mk("‹", -156)
+	local nextB = mk("›", -40)
+
+	local val = Instance.new("TextLabel")
+	val.Size = UDim2.new(0, 84, 0, 26)
+	val.Position = UDim2.new(1, -126, 0.5, -13)
+	val.BackgroundTransparency = 1
+	val.Text = options[idx]
+	val.TextColor3 = T.Text
+	val.TextSize = 13
+	val.Font = Enum.Font.GothamBold
+	val.Parent = f
+
+	local function step(d)
+		idx = ((idx - 1 + d) % #options) + 1
+		val.Text = options[idx]
+		if cb then cb(idx) end
+	end
+	prev.MouseButton1Click:Connect(function() step(-1) end)
+	nextB.MouseButton1Click:Connect(function() step(1) end)
+end
+
+-- ========== KEYS / LANES ==========
+local PUNCT = {
+	[","] = Enum.KeyCode.Comma, ["."] = Enum.KeyCode.Period, [";"] = Enum.KeyCode.Semicolon,
+	["/"] = Enum.KeyCode.Slash, ["'"] = Enum.KeyCode.Quote, ["["] = Enum.KeyCode.LeftBracket,
+	["]"] = Enum.KeyCode.RightBracket, ["-"] = Enum.KeyCode.Minus, ["="] = Enum.KeyCode.Equals,
+	["`"] = Enum.KeyCode.Backquote, ["\\"] = Enum.KeyCode.BackSlash,
+}
+local DIGITS = {"Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"}
+
+local function CharToKey(ch)
+	if PUNCT[ch] then return PUNCT[ch] end
+	local u = ch:upper()
+	if u:match("^%u$") then return Enum.KeyCode[u] end
+	if u:match("^%d$") then return Enum.KeyCode[DIGITS[tonumber(u) + 1]] end
+	return nil
+end
+
+local function KeyDown(k) pcall(function() VIM:SendKeyEvent(true, k, false, game) end) end
+local function KeyUp(k)   pcall(function() VIM:SendKeyEvent(false, k, false, game) end) end
+
+local Lanes = {}
+local LaneTol = 40
+local Rec = {}
+local recsHooked = false
+local frameN = 0
+local avgDt = 1 / 60
+local lastDetect = 0
+local Stats = {hits = 0}
+
+local function GuiOffset(el)
+	local g = el:FindFirstAncestorWhichIsA("ScreenGui")
+	if g and not g.IgnoreGuiInset then
+		return GuiService:GetGuiInset().Y
+	end
+	return 0
+end
+
+local function IsShown(o)
+	local cur = o
+	while cur and cur:IsA("GuiObject") do
+		if not cur.Visible then return false end
+		cur = cur.Parent
+	end
+	if cur and cur:IsA("ScreenGui") and not cur.Enabled then return false end
+	return true
+end
+
+local function PressLane(lane, dur)
+	if lane.down then KeyUp(lane.key) end
+	lane.token = lane.token + 1
+	local tk = lane.token
+	lane.down = true
+	lane.lastPress = os.clock()
+	KeyDown(lane.key)
+	if dur then
+		task.delay(dur, function()
+			if lane.token == tk and lane.down then
+				lane.down = false
+				KeyUp(lane.key)
+			end
+		end)
+	end
+	return tk
+end
+
+local function ReleaseLane(lane, tk)
+	if lane.down and (not tk or lane.token == tk) then
+		lane.down = false
+		KeyUp(lane.key)
+	end
+end
+
+function ReleaseAll()
+	for _, ln in ipairs(Lanes) do
+		if ln.down then
+			ln.down = false
+			KeyUp(ln.key)
+		end
+	end
+	for _, r in pairs(Rec) do
+		r.holding = false
+	end
+end
+
+-- Lanes are found from the on-screen key letters (single-character text labels
+-- sitting in one horizontal row near the bottom, e.g. X C N M ,)
+function DetectLanes(verbose)
+	local pg = LP:FindFirstChild("PlayerGui")
+	if not pg then return false end
+
+	local found = {}
+	for _, o in ipairs(pg:GetDescendants()) do
+		if o:IsA("TextLabel") or o:IsA("TextButton") then
+			local t = (o.Text:gsub("%s", ""))
+			if #t == 1 then
+				local key = CharToKey(t)
+				if key and o.AbsoluteSize.X > 4 and IsShown(o) then
+					local off = GuiOffset(o)
+					found[#found + 1] = {
+						ch = o, key = key, off = off,
+						x = o.AbsolutePosition.X + o.AbsoluteSize.X * 0.5,
+						y = o.AbsolutePosition.Y + off + o.AbsoluteSize.Y * 0.5,
+					}
+				end
+			end
+		end
+	end
+
+	table.sort(found, function(a, b) return a.y < b.y end)
+
+	local best
+	local i = 1
+	while i <= #found do
+		local group = {found[i]}
+		local j = i + 1
+		while j <= #found and math.abs(found[j].y - found[i].y) <= 14 do
+			group[#group + 1] = found[j]
+			j = j + 1
+		end
+		table.sort(group, function(a, b) return a.x < b.x end)
+		local dedup = {}
+		for _, g in ipairs(group) do
+			local last = dedup[#dedup]
+			if not last or math.abs(g.x - last.x) >= 20 then dedup[#dedup + 1] = g end
+		end
+		if #dedup >= 3 and #dedup <= 9 then
+			if not best or #dedup > #best or (#dedup == #best and dedup[1].y > best[1].y) then
+				best = dedup
+			end
+		end
+		i = j
+	end
+
+	ReleaseAll()
+	Lanes = {}
+	if not best then
+		if verbose then Notif("Lane tidak ketemu") end
+		return false
+	end
+
+	for _, g in ipairs(best) do
+		Lanes[#Lanes + 1] = {ch = g.ch, key = g.key, off = g.off, x = g.x, y = g.y, token = 0, down = false, lastPress = 0}
+	end
+	if #Lanes >= 2 then
+		local diffs = {}
+		for k = 2, #Lanes do diffs[#diffs + 1] = Lanes[k].x - Lanes[k - 1].x end
+		table.sort(diffs)
+		LaneTol = math.max(diffs[math.ceil(#diffs / 2)] * 0.55, 12)
+	end
+	if verbose then Notif("Lanes: " .. #Lanes) end
+	return true
+end
+
+local function LanesInvalid()
+	for _, ln in ipairs(Lanes) do
+		if not ln.ch.Parent or not IsShown(ln.ch) then return true end
+	end
+	return false
+end
+
+local function NearestLane(cx)
+	local best, bd = nil, LaneTol
+	for _, ln in ipairs(Lanes) do
+		local d = math.abs(cx - ln.x)
+		if d <= bd then best, bd = ln, d end
+	end
+	return best
+end
+
+-- ========== NOTE TRACKING ==========
+local function TrackEl(o)
+	if o:IsA("GuiObject") and not o:IsA("ScrollingFrame") and not o:IsA("TextBox") and not Rec[o] then
+		Rec[o] = {off = GuiOffset(o), vy = 0, idle = 0, phase = math.random(0, 5)}
+	end
+end
+
+local function HookRecs()
+	if recsHooked then return end
+	local pg = LP:FindFirstChild("PlayerGui")
+	if not pg then return end
+	recsHooked = true
+	pg.DescendantAdded:Connect(TrackEl)
+	pg.DescendantRemoving:Connect(function(o)
+		local r = Rec[o]
+		if r then
+			if r.holding and r.lane then ReleaseLane(r.lane, r.tk) end
+			Rec[o] = nil
+		end
+	end)
+	for _, o in ipairs(pg:GetDescendants()) do TrackEl(o) end
+end
+
+local function ResetRec(r)
+	if r.holding and r.lane then ReleaseLane(r.lane, r.tk) end
+	r.armed, r.pressed, r.holding, r.done = false, false, false, false
+	r.tk = nil
+end
+
+-- offset (ms) relative to the perfect moment. + = late, - = early
+local function PickOffsetMs()
+	local mode = S.Judge
+	if mode == 4 then
+		local x = math.random() * 100
+		if x < S.PerfPct then mode = 1
+		elseif x < S.PerfPct + S.GreatPct then mode = 2
+		else mode = 3 end
+	end
+	if mode == 1 then
+		return (math.random() * 2 - 1) * S.Humanize
+	end
+	local mag = (mode == 2) and S.GreatMs or S.GoodMs
+	mag = mag * (0.8 + math.random() * 0.4)
+	return math.random() < 0.5 and -mag or mag
+end
+
+-- ========== DEBUG OVERLAY ==========
+local OV = {}
+local function OvFrame(i)
+	local f = OV[i]
+	if not f then
+		f = Instance.new("Frame")
+		f.BackgroundTransparency = 1
+		f.BorderSizePixel = 0
+		f.Active = false
+		local st = Instance.new("UIStroke")
+		st.Thickness = 1.5
+		st.Parent = f
+		f.Parent = OverlayHolder
+		OV[i] = f
+	end
+	return f
+end
+
+local function HideOverlayFrom(i)
+	for k = i, #OV do OV[k].Visible = false end
+end
+
+-- ========== MAIN ENGINE ==========
+RS.RenderStepped:Connect(function(dt)
+	avgDt = avgDt + (math.clamp(dt, 0.001, 0.1) - avgDt) * 0.1
+
+	if not S.Auto then
+		if #OV > 0 then HideOverlayFrom(1) end
+		return
+	end
+
+	frameN = frameN + 1
+	local now = os.clock()
+
+	if #Lanes == 0 then
+		if now - lastDetect > 1 then lastDetect = now DetectLanes() end
+	elseif now - lastDetect > 5 or (frameN % 30 == 0 and LanesInvalid()) then
+		if now - lastDetect > 1 then lastDetect = now DetectLanes() end
+	end
+	if #Lanes == 0 then return end
+
+	for _, ln in ipairs(Lanes) do
+		local ch = ln.ch
+		if ch.Parent then
+			local p, s = ch.AbsolutePosition, ch.AbsoluteSize
+			ln.x = p.X + s.X * 0.5
+			ln.y = p.Y + ln.off + s.Y * 0.5
+		end
+	end
+
+	local halfFrame = avgDt * 500
+	local lead = S.LeadMs
+	local ovIdx = 0
+	local overlay = S.Overlay
+
+	if overlay then
+		for _, ln in ipairs(Lanes) do
+			ovIdx = ovIdx + 1
+			local f = OvFrame(ovIdx)
+			f.Visible = true
+			f.BackgroundTransparency = 0.2
+			f.BackgroundColor3 = Color3.fromRGB(80, 255, 120)
+			f.Size = UDim2.new(0, LaneTol * 2, 0, 2)
+			f.Position = UDim2.new(0, ln.x - LaneTol, 0, ln.y + S.LineOffset - 1)
+			f.UIStroke.Enabled = false
+		end
+	end
+
+	for el, rec in pairs(Rec) do
+		if not el.Parent then
+			Rec[el] = nil
+			continue
+		end
+		if rec.idle > 12 and (frameN + rec.phase) % 6 ~= 0 then continue end
+
+		local pos, size = el.AbsolutePosition, el.AbsoluteSize
+		local top = pos.Y + rec.off
+		local cy = top + size.Y * 0.5
+		local cx = pos.X + size.X * 0.5
+
+		if rec.t then
+			local ddt = now - rec.t
+			if ddt > 0 then
+				local dy = cy - rec.cy
+				if dy < -40 then
+					-- element jumped back to the top: pooled note reused
+					ResetRec(rec)
+					rec.vy = 0
+				else
+					rec.vy = rec.vy * 0.5 + (dy / ddt) * 0.5
+				end
+				if math.abs(dy) < 0.05 then rec.idle = rec.idle + 1 else rec.idle = 0 end
+			end
+		end
+		rec.t, rec.cy, rec.cx = now, cy, cx
+
+		-- holding: release when the tail reaches the line (or the note vanished)
+		if rec.holding and rec.lane then
+			local lineY = rec.lane.y + S.LineOffset
+			local tailTtl = rec.vy > 1 and (lineY - top) / rec.vy or 0
+			if tailTtl * 1000 <= lead - 15 + halfFrame or not el.Visible then
+				ReleaseLane(rec.lane, rec.tk)
+				rec.holding = false
+				rec.done = true
+			end
+		end
+
+		if rec.vy > 40 and not rec.done and size.X >= 2 and size.X <= LaneTol * 2.6 and size.Y < 600 then
+			local lane = NearestLane(cx)
+			if lane then
+				rec.lane = lane
+				local isHold = S.Holds and size.Y > 40 and size.Y > size.X * 2.2
+				local head = isHold and (top + size.Y) or cy
+				local lineY = lane.y + S.LineOffset
+				local ttl = (lineY - head) / rec.vy
+
+				if not rec.armed then
+					if ttl > -0.04 and ttl < 4 then
+						rec.armed = true
+						rec.offMs = PickOffsetMs()
+					elseif ttl <= -0.04 then
+						rec.done = true
+					end
+				end
+
+				if rec.armed and not rec.pressed and ttl * 1000 <= lead - rec.offMs + halfFrame then
+					rec.pressed = true
+					local cooling = (now - lane.lastPress) < 0.05
+					if not cooling and not lane.holdBusy and IsShown(el) then
+						if isHold then
+							rec.holding = true
+							rec.tk = PressLane(lane, nil)
+						else
+							PressLane(lane, S.TapMs / 1000)
+						end
+						Stats.hits = Stats.hits + 1
+					end
+				end
+
+				if overlay and ovIdx < 60 then
+					ovIdx = ovIdx + 1
+					local f = OvFrame(ovIdx)
+					f.Visible = true
+					f.BackgroundTransparency = 1
+					f.UIStroke.Enabled = true
+					f.UIStroke.Color = rec.pressed and Color3.fromRGB(80, 255, 120) or Color3.fromRGB(255, 80, 80)
+					f.Size = UDim2.new(0, size.X, 0, size.Y)
+					f.Position = UDim2.new(0, pos.X, 0, top)
+				end
+			end
+		end
+	end
+
+	-- hold bookkeeping: lane is busy while a hold note is being held
+	for _, ln in ipairs(Lanes) do ln.holdBusy = false end
+	for _, r in pairs(Rec) do
+		if r.holding and r.lane then r.lane.holdBusy = true end
+	end
+
+	if overlay then HideOverlayFrom(ovIdx + 1) elseif #OV > 0 then HideOverlayFrom(1) end
+end)
+
+task.spawn(function()
+	while true do
+		local txt
+		if S.Auto then
+			txt = string.format("Auto: ON  [P]  |  %s  |  Lanes: %d", (S.Judge == 4 and "Random" or JUDGE_NAMES[S.Judge]), #Lanes)
+		else
+			txt = "Auto: OFF  [P]"
+		end
+		StatusLabel.Text = txt
+		task.wait(0.25)
+	end
+end)
+
+function ToggleAuto(v)
+	if v == nil then v = not S.Auto end
+	S.Auto = v
+	if v then
+		HookRecs()
+		lastDetect = 0
+		DetectLanes(true)
+	else
+		ReleaseAll()
+	end
+	if AutoSet then pcall(AutoSet, v) end
+	Notif(v and "Auto Play: ON" or "Auto Play: OFF")
+end
+
+function ScanUI()
+	print("========== BZX SCAN ==========")
+	print("Lanes:", #Lanes, "| LaneTol:", math.floor(LaneTol))
+	for i, ln in ipairs(Lanes) do
+		print(i, ln.key.Name, "x", math.floor(ln.x), "y", math.floor(ln.y), ln.ch:GetFullName())
+	end
+	local n, moving = 0, {}
+	for el, r in pairs(Rec) do
+		n = n + 1
+		if r.vy > 40 then moving[#moving + 1] = {el = el, r = r} end
+	end
+	print("Tracked GUI elements:", n, "| moving down:", #moving)
+	for i = 1, math.min(#moving, 20) do
+		local m = moving[i]
+		print(i, m.el:GetFullName(), "size", math.floor(m.el.AbsoluteSize.X) .. "x" .. math.floor(m.el.AbsoluteSize.Y), "vy", math.floor(m.r.vy))
+	end
+	print("Single-character text labels on screen:")
+	local pg = LP:FindFirstChild("PlayerGui")
+	if pg then
+		local c = 0
+		for _, o in ipairs(pg:GetDescendants()) do
+			if (o:IsA("TextLabel") or o:IsA("TextButton")) and #(o.Text:gsub("%s", "")) == 1 and IsShown(o) then
+				c = c + 1
+				if c <= 30 then print("  '" .. o.Text .. "'", o:GetFullName()) end
+			end
+		end
+	end
+	print("==============================")
+	Notif("Scan -> console (F9)")
+end
+
+-- ========== ANTI LAG ==========
+local weak = {__mode = "k"}
+local PostSaved = setmetatable({}, weak)
+local FxSaved = setmetatable({}, weak)
+local MatSaved = setmetatable({}, weak)
+local DecalSaved = setmetatable({}, weak)
+local Hidden = setmetatable({}, weak)
+local LightSaved = {}
+local fpsTouched = false
+
+local function ForEachWorkspace(fn)
+	task.spawn(function()
+		local n = 0
+		for _, o in ipairs(workspace:GetDescendants()) do
+			pcall(fn, o)
+			n = n + 1
+			if n % 2500 == 0 then task.wait() end
+		end
+	end)
+end
+
+local function IsFx(o)
+	return o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam") or o:IsA("Smoke") or o:IsA("Fire") or o:IsA("Sparkles")
+end
+
+function ApplyPost()
+	local function handle(v)
+		if v:IsA("PostEffect") then
+			if PostSaved[v] == nil then PostSaved[v] = v.Enabled end
+			if S.NoPost then v.Enabled = false else v.Enabled = PostSaved[v] end
+		end
+	end
+	for _, v in ipairs(Lighting:GetDescendants()) do pcall(handle, v) end
+	if Cam then
+		for _, v in ipairs(Cam:GetDescendants()) do pcall(handle, v) end
+	end
+end
+
+function ApplyLighting()
+	if LightSaved.shadows == nil then LightSaved.shadows = Lighting.GlobalShadows end
+	if S.NoShadows then Lighting.GlobalShadows = false else Lighting.GlobalShadows = LightSaved.shadows end
+	pcall(function()
+		local r = settings().Rendering
+		if LightSaved.quality == nil then LightSaved.quality = r.QualityLevel end
+		if S.LowQuality then
+			r.QualityLevel = Enum.QualityLevel.Level01
+		else
+			r.QualityLevel = LightSaved.quality
+		end
+	end)
+end
+
+function ApplyFx()
+	ForEachWorkspace(function(o)
+		if IsFx(o) then
+			if FxSaved[o] == nil then FxSaved[o] = o.Enabled end
+			if S.NoParticles then o.Enabled = false else o.Enabled = FxSaved[o] end
+		end
+	end)
+end
+
+function ApplyMat()
+	ForEachWorkspace(function(o)
+		if o:IsA("BasePart") then
+			if MatSaved[o] == nil then MatSaved[o] = o.Material end
+			if S.SmoothMat then o.Material = Enum.Material.SmoothPlastic else o.Material = MatSaved[o] end
+		end
+	end)
+end
+
+function ApplyDecals()
+	ForEachWorkspace(function(o)
+		if o:IsA("Decal") or o:IsA("Texture") then
+			if DecalSaved[o] == nil then DecalSaved[o] = o.Transparency end
+			if S.NoDecals then o.Transparency = 1 else o.Transparency = DecalSaved[o] end
+		end
+	end)
+end
+
+function ApplyHide()
+	if S.HideOthers then
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LP and p.Character then
+				for _, d in ipairs(p.Character:GetDescendants()) do
+					if d:IsA("BasePart") then
+						if not Hidden[d] then Hidden[d] = true end
+						if d.LocalTransparencyModifier ~= 1 then d.LocalTransparencyModifier = 1 end
+					end
+				end
+				local h = p.Character:FindFirstChildOfClass("Humanoid")
+				if h then pcall(function() h.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end) end
+			end
+		end
+	else
+		for part in pairs(Hidden) do
+			pcall(function() part.LocalTransparencyModifier = 0 end)
+			Hidden[part] = nil
+		end
+	end
+end
+
+function ApplyRender3D()
+	pcall(function() RS:Set3dRenderingEnabled(not S.No3D) end)
+end
+
+function ApplyFps()
+	if S.FPSUnlock then
+		fpsTouched = true
+		pcall(function() setfpscap(S.FPSCap == 0 and 999 or S.FPSCap) end)
+	elseif fpsTouched then
+		pcall(function() setfpscap(60) end)
+	end
+end
+
+function ApplyAntiLag()
+	ApplyPost()
+	ApplyLighting()
+	ApplyFx()
+	ApplyMat()
+	ApplyDecals()
+	ApplyHide()
+	ApplyRender3D()
+	ApplyFps()
+end
+
+function CleanMemory()
+	local ok = pcall(function() collectgarbage("collect") end)
+	Notif(ok and "Memory cleaned" or "GC tidak didukung")
+end
+
+function BoostAll()
+	S.NoPost, S.NoShadows, S.LowQuality = true, true, true
+	S.NoParticles, S.NoDecals, S.HideOthers = true, true, true
+	S.FPSUnlock = true
+	ApplyAntiLag()
+	if CurrentBuild then CurrentBuild() end
+	Notif("Boost FPS ON")
+end
+
+function ResetAntiLag()
+	S.NoPost, S.NoShadows, S.LowQuality = false, false, false
+	S.NoParticles, S.SmoothMat, S.NoDecals = false, false, false
+	S.HideOthers, S.No3D, S.FPSUnlock = false, false, false
+	ApplyAntiLag()
+	if CurrentBuild then CurrentBuild() end
+	Notif("Anti Lag reset")
+end
+
+workspace.DescendantAdded:Connect(function(o)
+	if S.NoParticles and IsFx(o) then
+		pcall(function()
+			if FxSaved[o] == nil then FxSaved[o] = o.Enabled end
+			o.Enabled = false
+		end)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(2)
+		if S.HideOthers then pcall(ApplyHide) end
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(30)
+		if S.AutoClean then pcall(function() collectgarbage("collect") end) end
+	end
+end)
+
+-- ========== TABS ==========
+local function Clear()
+	AutoSet = nil
+	for _, c in ipairs(Content:GetChildren()) do
+		if not c:IsA("UIListLayout") then c:Destroy() end
+	end
+end
+
+local function BuildMain()
+	Clear()
+	Section("AUTO PLAY")
+	AutoSet = Toggle("Auto Play (P)", S.Auto, function(v) ToggleAuto(v) end)
+	Choice("Judgement", JUDGE_NAMES, S.Judge, function(i) S.Judge = i end)
+	Toggle("Hold Notes", S.Holds, function(v) S.Holds = v end)
+
+	Section("RANDOM MODE")
+	Slider("Perfect %", 0, 100, S.PerfPct, function(v)
+		S.PerfPct = v
+		if S.PerfPct + S.GreatPct > 100 then S.GreatPct = 100 - S.PerfPct end
+	end)
+	Slider("Great % (sisanya Good)", 0, 100, S.GreatPct, function(v)
+		S.GreatPct = math.min(v, 100 - S.PerfPct)
+	end)
+
+	Section("LANES")
+	Btn("Re-detect Lanes", function() ReleaseAll() DetectLanes(true) end)
+	Btn("Release All Keys", function() ReleaseAll() Notif("Keys released") end)
+
+	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
+end
+
+local function BuildTiming()
+	Clear()
+	Section("CALIBRATION")
+	Slider("Lead (ms)  + = lebih awal", -100, 100, S.LeadMs, function(v) S.LeadMs = v end)
+	Slider("Hit Line Offset (px)", -80, 80, S.LineOffset, function(v) S.LineOffset = v end)
+
+	Section("JUDGEMENT")
+	Slider("Perfect Humanize (ms)", 0, 30, S.Humanize, function(v) S.Humanize = v end)
+	Slider("Great Offset (ms)", 10, 150, S.GreatMs, function(v) S.GreatMs = v end)
+	Slider("Good Offset (ms)", 20, 250, S.GoodMs, function(v) S.GoodMs = v end)
+
+	Section("INPUT")
+	Slider("Tap Hold Time (ms)", 20, 120, S.TapMs, function(v) S.TapMs = v end)
+
+	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
+end
+
+local function BuildAntiLag()
+	Clear()
+	Section("BOOST")
+	Btn("Boost FPS (All)", function() BoostAll() end)
+	Btn("Reset Anti Lag", function() ResetAntiLag() end)
+
+	Section("GRAPHICS")
+	Toggle("Disable Post-Processing (Blur/DOF)", S.NoPost, function(v) S.NoPost = v ApplyPost() end)
+	Toggle("Disable Shadows", S.NoShadows, function(v) S.NoShadows = v ApplyLighting() end)
+	Toggle("Lowest Graphics Quality", S.LowQuality, function(v) S.LowQuality = v ApplyLighting() end)
+	Toggle("Disable Particles & Trails", S.NoParticles, function(v) S.NoParticles = v ApplyFx() end)
+	Toggle("Smooth Materials", S.SmoothMat, function(v) S.SmoothMat = v ApplyMat() end)
+	Toggle("Remove Textures (3D)", S.NoDecals, function(v) S.NoDecals = v ApplyDecals() end)
+
+	Section("PLAYERS / RENDER")
+	Toggle("Hide Other Players", S.HideOthers, function(v) S.HideOthers = v ApplyHide() end)
+	Toggle("Disable 3D Rendering", S.No3D, function(v) S.No3D = v ApplyRender3D() end)
+
+	Section("FPS")
+	Toggle("FPS Unlocker", S.FPSUnlock, function(v) S.FPSUnlock = v ApplyFps() end)
+	Slider("FPS Cap (0=Unlim)", 0, 360, S.FPSCap, function(v) S.FPSCap = v ApplyFps() end)
+
+	Section("MEMORY")
+	Btn("Clean Memory", function() CleanMemory() end)
+	Toggle("Auto Clean (30s)", S.AutoClean, function(v) S.AutoClean = v end)
+
+	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
+end
+
+local function BuildDebug()
+	Clear()
+	Section("DEBUG")
+	Toggle("Overlay (garis lane + kotak note)", S.Overlay, function(v) S.Overlay = v end)
+	Btn("Scan UI (print ke console)", function() ScanUI() end)
+	Btn("Re-detect Lanes", function() ReleaseAll() DetectLanes(true) end)
+	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
+end
+
+local function BuildConfig()
+	Clear()
+	Section("CONFIG NAME")
+	ConfigNameBox = Instance.new("TextBox")
+	ConfigNameBox.Name = "Config Name"
+	ConfigNameBox.Size = UDim2.new(1, -6, 0, 44)
+	ConfigNameBox.BackgroundColor3 = T.Row
+	ConfigNameBox.BackgroundTransparency = T.RowT
+	ConfigNameBox.BorderSizePixel = 0
+	ConfigNameBox.Text = "default"
+	ConfigNameBox.PlaceholderText = "Config name..."
+	ConfigNameBox.PlaceholderColor3 = T.SubText
+	ConfigNameBox.TextColor3 = T.Text
+	ConfigNameBox.TextSize = 13
+	ConfigNameBox.Font = Enum.Font.GothamMedium
+	ConfigNameBox.TextXAlignment = Enum.TextXAlignment.Left
+	ConfigNameBox.ClearTextOnFocus = false
+	ConfigNameBox.Parent = Content
+	Instance.new("UICorner", ConfigNameBox).CornerRadius = UDim.new(0, 8)
+	do
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft = UDim.new(0, 14)
+		pad.Parent = ConfigNameBox
+	end
+
+	Btn("Save Config", function() Save(ConfigNameBox.Text) RefreshList() end)
+	Btn("Load Config", function() Load(ConfigNameBox.Text) end)
+	Btn("Delete Config", function() Del(ConfigNameBox.Text) RefreshList() end)
+
+	Section("SAVED CONFIGS")
+	local listFrame = Instance.new("ScrollingFrame")
+	listFrame.Name = "ConfigList"
+	listFrame.Size = UDim2.new(1, -6, 0, 130)
+	listFrame.BackgroundColor3 = T.Row
+	listFrame.BackgroundTransparency = T.RowT
+	listFrame.BorderSizePixel = 0
+	listFrame.ScrollBarThickness = 3
+	listFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+	listFrame.Parent = Content
+	Instance.new("UICorner", listFrame).CornerRadius = UDim.new(0, 8)
+
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.Padding = UDim.new(0, 4)
+	listLayout.Parent = listFrame
+
+	function RefreshList()
+		for _, c in ipairs(listFrame:GetChildren()) do
+			if c:IsA("TextButton") then c:Destroy() end
+		end
+		local ok, files = pcall(function() return listfiles(ConfigFolder) end)
+		if ok and files then
+			local y = 0
+			for _, f in ipairs(files) do
+				local n = f:match("([^/\\]+)%.json$")
+				if n then
+					local b = Instance.new("TextButton")
+					b.Size = UDim2.new(1, -8, 0, 28)
+					b.BackgroundColor3 = T.Row
+					b.BackgroundTransparency = 0.2
+					b.Text = "  " .. n
+					b.TextColor3 = T.Text
+					b.TextSize = 12
+					b.Font = Enum.Font.GothamMedium
+					b.TextXAlignment = Enum.TextXAlignment.Left
+					b.AutoButtonColor = false
+					b.BorderSizePixel = 0
+					b.Parent = listFrame
+					Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+					b.MouseButton1Click:Connect(function() ConfigNameBox.Text = n end)
+					y = y + 32
+				end
+			end
+			listFrame.CanvasSize = UDim2.new(0, 0, 0, y)
+		end
+	end
+	RefreshList()
+	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
+end
+
+local function SetActiveTab(active)
+	for _, c in ipairs(Side:GetChildren()) do
+		if c:IsA("TextButton") then
+			local on = (c == active)
+			Tw(c, 0.15, {BackgroundTransparency = on and 0.55 or 1})
+			local bar = c:FindFirstChild("Bar")
+			if bar then bar.Visible = on end
+		end
+	end
+end
+
+local function Tab(txt, y, build, icon)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, 0, 0, 38)
+	b.Position = UDim2.new(0, 0, 0, y)
+	b.BackgroundColor3 = T.Row
+	b.BackgroundTransparency = 1
+	b.Text = ""
+	b.AutoButtonColor = false
+	b.BorderSizePixel = 0
+	b.Parent = Side
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+
+	local bar = Instance.new("Frame")
+	bar.Name = "Bar"
+	bar.Size = UDim2.new(0, 3, 0, 18)
+	bar.Position = UDim2.new(0, 3, 0.5, -9)
+	bar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	bar.BorderSizePixel = 0
+	bar.Visible = false
+	bar.Parent = b
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+	local ic = Instance.new("TextLabel")
+	ic.Size = UDim2.new(0, 24, 1, 0)
+	ic.Position = UDim2.new(0, 14, 0, 0)
+	ic.BackgroundTransparency = 1
+	ic.Text = icon or "•"
+	ic.TextColor3 = T.Text
+	ic.TextSize = 15
+	ic.Font = Enum.Font.GothamBold
+	ic.Parent = b
+
+	local lb = Instance.new("TextLabel")
+	lb.Size = UDim2.new(1, -50, 1, 0)
+	lb.Position = UDim2.new(0, 46, 0, 0)
+	lb.BackgroundTransparency = 1
+	lb.Text = txt
+	lb.TextColor3 = T.Text
+	lb.TextSize = 14
+	lb.Font = Enum.Font.GothamMedium
+	lb.TextXAlignment = Enum.TextXAlignment.Left
+	lb.Parent = b
+
+	b.MouseEnter:Connect(function()
+		if not bar.Visible then Tw(b, 0.12, {BackgroundTransparency = 0.8}) end
+	end)
+	b.MouseLeave:Connect(function()
+		if not bar.Visible then Tw(b, 0.12, {BackgroundTransparency = 1}) end
+	end)
+
+	b.MouseButton1Click:Connect(function()
+		SearchBox.Text = ""
+		PageTitle.Text = txt
+		CurrentBuild = build
+		build()
+		SetActiveTab(b)
+	end)
+	return b
+end
+
+SetActiveTab(Tab("Auto Play", 46, BuildMain, "🎸"))
+Tab("Timing", 90, BuildTiming, "⏱")
+Tab("Anti Lag", 134, BuildAntiLag, "⚡")
+Tab("Debug", 178, BuildDebug, "🛠")
+Tab("Config", 222, BuildConfig, "💾")
+
+-- ========== NOTIFICATIONS ==========
+function Notif(t)
+	local n = Instance.new("Frame")
+	n.Size = UDim2.new(0, 190, 0, 34)
+	n.Position = UDim2.new(1, -205, 0, 48)
+	n.BackgroundColor3 = T.Panel
+	n.BackgroundTransparency = 0.1
+	n.BorderSizePixel = 0
+	n.Parent = SG
+	Instance.new("UICorner", n).CornerRadius = UDim.new(0, 8)
+	local nst = Instance.new("UIStroke")
+	nst.Color = Color3.fromRGB(255, 255, 255)
+	nst.Transparency = 0.85
+	nst.Parent = n
+
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -10, 1, 0)
+	l.Position = UDim2.new(0, 12, 0, 0)
+	l.BackgroundTransparency = 1
+	l.Text = t
+	l.TextColor3 = T.Text
+	l.TextSize = 12
+	l.Font = Enum.Font.GothamMedium
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = n
+
+	task.delay(1.4, function()
+		TweenService:Create(n, TweenInfo.new(0.25), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(nst, TweenInfo.new(0.25), {Transparency = 1}):Play()
+		TweenService:Create(l, TweenInfo.new(0.25), {TextTransparency = 1}):Play()
+		task.wait(0.3)
+		n:Destroy()
+	end)
+end
+
+-- ========== CONFIG (Save / Load / Delete) ==========
+local function CleanName(n)
+	n = tostring(n or "")
+	n = (n:gsub("[^%w_%- ]", ""))
+	n = (n:gsub("^%s+", ""))
+	n = (n:gsub("%s+$", ""))
+	if n == "" then n = "default" end
+	return n
+end
+
+local function CfgPath(name)
+	return ConfigFolder .. "/" .. name .. ".json"
+end
+
+local function EnsureFolder()
+	return pcall(function()
+		if not isfolder(ConfigFolder) then makefolder(ConfigFolder) end
+	end)
+end
+
+function Save(name)
+	name = CleanName(name)
+	if not EnsureFolder() then
+		Notif("File API tidak ada")
+		return
+	end
+	local data = {}
+	for k, v in pairs(S) do
+		if k ~= "Panel" and k ~= "Auto" then
+			local tv = typeof(v)
+			if tv == "boolean" or tv == "number" or tv == "string" then
+				data[k] = v
+			end
+		end
+	end
+	local ok, err = pcall(function()
+		writefile(CfgPath(name), HttpService:JSONEncode(data))
+	end)
+	if ok then
+		Notif("Saved: " .. name)
+	else
+		warn("[BZX] Save error:", err)
+		Notif("Gagal save")
+	end
+end
+
+function Load(name)
+	name = CleanName(name)
+	local ok, raw = pcall(function() return readfile(CfgPath(name)) end)
+	if not ok or type(raw) ~= "string" then
+		Notif("Config tidak ada")
+		return
+	end
+	local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not ok2 or type(data) ~= "table" then
+		Notif("Config rusak")
+		return
+	end
+	for k, v in pairs(data) do
+		if k ~= "Panel" and k ~= "Auto" and S[k] ~= nil and type(v) == typeof(S[k]) then
+			S[k] = v
+		end
+	end
+	ApplyAntiLag()
+	if CurrentBuild and CurrentBuild ~= BuildConfig then CurrentBuild() end
+	Notif("Loaded: " .. name)
+end
+
+function Del(name)
+	name = CleanName(name)
+	local ok = pcall(function() delfile(CfgPath(name)) end)
+	Notif(ok and ("Deleted: " .. name) or "Gagal delete")
+end
+
+-- ========== HOTKEYS ==========
+UIS.InputBegan:Connect(function(i, p)
+	if p then return end
+	if i.KeyCode == Enum.KeyCode.P then
+		ToggleAuto()
+	elseif i.KeyCode == Enum.KeyCode.RightControl then
+		S.Panel = not S.Panel
+		Main.Visible = S.Panel
+	end
+end)
+
+CurrentBuild = BuildMain
+BuildMain()
+Notif("BZX Rhythm loaded - P = Auto")
