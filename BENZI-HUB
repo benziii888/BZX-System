@@ -813,6 +813,7 @@ function DetectLanes(verbose)
 end
 
 
+
 -- ========== NOTE TRACKING (strict) ==========
 local function IsLikelyNote(o)
 	if not o:IsA("GuiObject") then return false end
