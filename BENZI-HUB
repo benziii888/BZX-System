@@ -1,7 +1,8 @@
---[[ BZX HUB - Rhythm System V3.2
-	P            = toggle Auto Play ON/OFF   (rebindable)
-	RightControl = show / hide panel         (rebindable)
+--[[ BZX HUB - Rhythm System V3  (v2: strict note detection, auto 5/6 lane)
+	P            = toggle Auto Play ON/OFF
+	RightControl = show / hide panel   (RightShift dipakai game untuk Free Play)
 ]]
+
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local RS = game:GetService("RunService")
@@ -11,39 +12,46 @@ local VIM = game:GetService("VirtualInputManager")
 local HttpService = game:GetService("HttpService")
 local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
+
 local LP = Players.LocalPlayer
 local Cam = workspace.CurrentCamera
 
 local S = {
+	-- auto play
 	Auto = false,
-	Judge = 1,
+	Judge = 1,            -- 1 Perfect, 2 Great, 3 Good, 4 Random
 	PerfPct = 70, GreatPct = 25,
 	Holds = true,
-	LeadMs = 6, LineOffset = 0, Humanize = 2,
-	GreatMs = 40, GoodMs = 72, TapMs = 36,
-	InputLagMs = 10,
+	AutoBoost = true,
+	-- timing
+	LeadMs = 0, LineOffset = 0, Humanize = 4,
+	GreatMs = 45, GoodMs = 80, TapMs = 45,
+	-- note filter
+	MinW = 9, MinTravelPct = 15,
+	-- anti lag
 	NoPost = false, NoShadows = false, LowQuality = false,
 	NoParticles = false, SmoothMat = false, NoDecals = false,
 	HideOthers = false, No3D = false,
 	FPSUnlock = false, FPSCap = 0,
 	AutoClean = false,
+	-- debug
 	Overlay = false,
 	Panel = true,
-	AutoKeyName = "P",
-	PanelKeyName = "RightControl",
 }
 
 local JUDGE_NAMES = {"Perfect", "Great", "Good", "Random"}
+
 local ConfigFolder = "BZX_Rhythm_Configs"
 local ConfigNameBox
 local CurrentBuild
+local CurrentTabId = "main"
 local AutoSet
-local listeningFor = nil
 
 pcall(function()
 	if CoreGui:FindFirstChild("RS3_Hub") then CoreGui.RS3_Hub:Destroy() end
 end)
 
+-- ========== THEME ==========
 local T = {
 	Panel     = Color3.fromRGB(24, 24, 26),
 	PanelT    = 0.12,
@@ -64,10 +72,6 @@ local function Tw(o, t, props)
 	TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
 end
 
-local function KeyFromName(name)
-	return Enum.KeyCode[name] or Enum.KeyCode.P
-end
-
 -- ========== GUI ==========
 local SG = Instance.new("ScreenGui")
 SG.Name = "RS3_Hub"
@@ -78,6 +82,7 @@ SG.DisplayOrder = 999999999
 SG.Parent = CoreGui
 
 local FULL_SIZE = UDim2.new(0, 620, 0, 440)
+
 local Main = Instance.new("Frame")
 Main.Size = FULL_SIZE
 Main.Position = UDim2.new(0.5, -310, 0.5, -220)
@@ -118,7 +123,7 @@ local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.new(1, -140, 0, 16)
 SubTitle.Position = UDim2.new(0, 18, 0, 29)
 SubTitle.BackgroundTransparency = 1
-SubTitle.Text = "Rhythm System V3.2"
+SubTitle.Text = "Rhythm System V3"
 SubTitle.TextColor3 = T.SubText
 SubTitle.TextSize = 12
 SubTitle.Font = Enum.Font.Gotham
@@ -177,6 +182,7 @@ local Layout = Instance.new("UIListLayout")
 Layout.SortOrder = Enum.SortOrder.LayoutOrder
 Layout.Padding = UDim.new(0, 6)
 Layout.Parent = Content
+
 Layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
 	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
 end)
@@ -194,6 +200,7 @@ Minimize.MouseButton1Click:Connect(function()
 	Tw(Main, 0.2, {Size = minimized and UDim2.new(0, 620, 0, 52) or FULL_SIZE})
 end)
 
+-- Search box (sidebar)
 local SearchFrame = Instance.new("Frame")
 SearchFrame.Size = UDim2.new(1, 0, 0, 36)
 SearchFrame.BackgroundColor3 = T.Row
@@ -225,6 +232,7 @@ SearchBox.Font = Enum.Font.GothamMedium
 SearchBox.TextXAlignment = Enum.TextXAlignment.Left
 SearchBox.ClearTextOnFocus = false
 SearchBox.Parent = SearchFrame
+
 SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
 	local q = SearchBox.Text:lower()
 	for _, c in ipairs(Content:GetChildren()) do
@@ -240,8 +248,9 @@ SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
 	end
 end)
 
+-- Floating status (top-left, under the coin counter)
 local Status = Instance.new("Frame")
-Status.Size = UDim2.new(0, 280, 0, 30)
+Status.Size = UDim2.new(0, 300, 0, 30)
 Status.Position = UDim2.new(0, 14, 0, 132)
 Status.BackgroundColor3 = T.Panel
 Status.BackgroundTransparency = T.PanelT
@@ -253,13 +262,14 @@ local StatusLabel = Instance.new("TextLabel")
 StatusLabel.Size = UDim2.new(1, -16, 1, 0)
 StatusLabel.Position = UDim2.new(0, 10, 0, 0)
 StatusLabel.BackgroundTransparency = 1
-StatusLabel.Text = "Auto: OFF  [" .. S.AutoKeyName .. "]"
+StatusLabel.Text = "Auto: OFF  [P]"
 StatusLabel.TextColor3 = T.Text
 StatusLabel.TextSize = 12
 StatusLabel.Font = Enum.Font.GothamMedium
 StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
 StatusLabel.Parent = Status
 
+-- Debug overlay holder (does not block input)
 local OverlayHolder = Instance.new("Frame")
 OverlayHolder.Size = UDim2.new(1, 0, 1, 0)
 OverlayHolder.BackgroundTransparency = 1
@@ -282,6 +292,7 @@ end
 
 local function Section(txt)
 	local f = Row("__sec", 40)
+
 	local t = Instance.new("TextLabel")
 	t.Size = UDim2.new(1, -50, 1, -2)
 	t.Position = UDim2.new(0, 14, 0, 0)
@@ -292,6 +303,7 @@ local function Section(txt)
 	t.Font = Enum.Font.GothamMedium
 	t.TextXAlignment = Enum.TextXAlignment.Left
 	t.Parent = f
+
 	local ch = Instance.new("TextLabel")
 	ch.Size = UDim2.new(0, 20, 1, -2)
 	ch.Position = UDim2.new(1, -32, 0, 0)
@@ -301,6 +313,7 @@ local function Section(txt)
 	ch.TextSize = 18
 	ch.Font = Enum.Font.GothamBold
 	ch.Parent = f
+
 	local line = Instance.new("Frame")
 	line.Size = UDim2.new(1, -24, 0, 2)
 	line.Position = UDim2.new(0, 12, 1, -2)
@@ -317,8 +330,10 @@ local function Section(txt)
 	g.Parent = line
 end
 
+-- Toggle returns a setter so code (e.g. the P hotkey) can sync the switch visually
 local function Toggle(name, def, cb)
 	local f = Row(name, 44)
+
 	local l = Instance.new("TextLabel")
 	l.Size = UDim2.new(1, -90, 1, 0)
 	l.Position = UDim2.new(0, 14, 0, 0)
@@ -329,6 +344,7 @@ local function Toggle(name, def, cb)
 	l.Font = Enum.Font.GothamMedium
 	l.TextXAlignment = Enum.TextXAlignment.Left
 	l.Parent = f
+
 	local bg = Instance.new("TextButton")
 	bg.Size = UDim2.new(0, 46, 0, 24)
 	bg.Position = UDim2.new(1, -60, 0.5, -12)
@@ -338,11 +354,13 @@ local function Toggle(name, def, cb)
 	bg.BorderSizePixel = 0
 	bg.Parent = f
 	Instance.new("UICorner", bg).CornerRadius = UDim.new(1, 0)
+
 	local stroke = Instance.new("UIStroke")
 	stroke.Color = Color3.fromRGB(255, 255, 255)
 	stroke.Thickness = 1.5
 	stroke.Transparency = def and 0.05 or 1
 	stroke.Parent = bg
+
 	local kn = Instance.new("Frame")
 	kn.Size = UDim2.new(0, 16, 0, 16)
 	kn.Position = def and UDim2.new(1, -21, 0.5, -8) or UDim2.new(0, 5, 0.5, -8)
@@ -350,7 +368,9 @@ local function Toggle(name, def, cb)
 	kn.BorderSizePixel = 0
 	kn.Parent = bg
 	Instance.new("UICorner", kn).CornerRadius = UDim.new(1, 0)
+
 	local st = def
+
 	local function setState(s, silent)
 		st = s
 		Tw(bg, 0.15, {BackgroundColor3 = st and T.SwitchOn or T.SwitchOff})
@@ -361,16 +381,21 @@ local function Toggle(name, def, cb)
 		})
 		if not silent and cb then cb(st) end
 	end
+
 	bg.MouseButton1Click:Connect(function() setState(not st) end)
+
 	return function(s) setState(s, true) end
 end
 
+-- Slider: smooth glide, snapped values, throttled callbacks
 local function Slider(name, min, max, def, cb, flt)
 	local f = Row(name, 62)
 	local range = max - min
+
 	local function fmt(v)
 		return flt and string.format("%.2f", v) or tostring(v)
 	end
+
 	local l = Instance.new("TextLabel")
 	l.Size = UDim2.new(0.6, 0, 0, 20)
 	l.Position = UDim2.new(0, 14, 0, 8)
@@ -381,6 +406,7 @@ local function Slider(name, min, max, def, cb, flt)
 	l.Font = Enum.Font.GothamMedium
 	l.TextXAlignment = Enum.TextXAlignment.Left
 	l.Parent = f
+
 	local vl = Instance.new("TextLabel")
 	vl.Size = UDim2.new(0.35, 0, 0, 20)
 	vl.Position = UDim2.new(0.65, -14, 0, 8)
@@ -391,6 +417,7 @@ local function Slider(name, min, max, def, cb, flt)
 	vl.Font = Enum.Font.GothamMedium
 	vl.TextXAlignment = Enum.TextXAlignment.Right
 	vl.Parent = f
+
 	local bg = Instance.new("Frame")
 	bg.Size = UDim2.new(1, -28, 0, 6)
 	bg.Position = UDim2.new(0, 14, 0, 42)
@@ -398,11 +425,13 @@ local function Slider(name, min, max, def, cb, flt)
 	bg.BorderSizePixel = 0
 	bg.Parent = f
 	Instance.new("UICorner", bg).CornerRadius = UDim.new(1, 0)
+
 	local fill = Instance.new("Frame")
 	fill.BackgroundColor3 = T.Accent
 	fill.BorderSizePixel = 0
 	fill.Parent = bg
 	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
 	local kn = Instance.new("Frame")
 	kn.AnchorPoint = Vector2.new(0.5, 0.5)
 	kn.Size = UDim2.new(0, 14, 0, 14)
@@ -411,6 +440,7 @@ local function Slider(name, min, max, def, cb, flt)
 	kn.ZIndex = 3
 	kn.Parent = bg
 	Instance.new("UICorner", kn).CornerRadius = UDim.new(1, 0)
+
 	local hit = Instance.new("TextButton")
 	hit.Size = UDim2.new(1, -16, 0, 30)
 	hit.Position = UDim2.new(0, 8, 0, 30)
@@ -420,6 +450,7 @@ local function Slider(name, min, max, def, cb, flt)
 	hit.BorderSizePixel = 0
 	hit.ZIndex = 5
 	hit.Parent = f
+
 	local cur = math.clamp((def - min) / range, 0, 1)
 	local tgt = cur
 	local lastVal = def
@@ -427,11 +458,13 @@ local function Slider(name, min, max, def, cb, flt)
 	local pending = false
 	local dragging = false
 	local moveConn, endConn
+
 	local function setVisual(r)
 		fill.Size = UDim2.new(r, 0, 1, 0)
 		kn.Position = UDim2.new(r, 0, 0.5, 0)
 	end
 	setVisual(cur)
+
 	local glide = RS.RenderStepped:Connect(function(dt)
 		if cur ~= tgt then
 			if math.abs(tgt - cur) < 0.0005 then
@@ -442,6 +475,7 @@ local function Slider(name, min, max, def, cb, flt)
 			setVisual(cur)
 		end
 	end)
+
 	local function flush()
 		if pending then
 			pending = false
@@ -449,6 +483,7 @@ local function Slider(name, min, max, def, cb, flt)
 			if cb then cb(lastVal) end
 		end
 	end
+
 	local function setFromX(x)
 		local rr = math.clamp((x - bg.AbsolutePosition.X) / math.max(bg.AbsoluteSize.X, 1), 0, 1)
 		local v = min + rr * range
@@ -461,6 +496,7 @@ local function Slider(name, min, max, def, cb, flt)
 			if tick() - lastCb >= 0.06 then flush() end
 		end
 	end
+
 	local function finish()
 		if not dragging then return end
 		dragging = false
@@ -470,6 +506,7 @@ local function Slider(name, min, max, def, cb, flt)
 		Tw(kn, 0.12, {Size = UDim2.new(0, 14, 0, 14)})
 		flush()
 	end
+
 	hit.InputBegan:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
@@ -488,12 +525,14 @@ local function Slider(name, min, max, def, cb, flt)
 			end)
 		end
 	end)
+
 	hit.MouseEnter:Connect(function()
 		if not dragging then Tw(kn, 0.12, {Size = UDim2.new(0, 16, 0, 16)}) end
 	end)
 	hit.MouseLeave:Connect(function()
 		if not dragging then Tw(kn, 0.12, {Size = UDim2.new(0, 14, 0, 14)}) end
 	end)
+
 	f.Destroying:Connect(function()
 		glide:Disconnect()
 		finish()
@@ -519,9 +558,11 @@ local function Btn(name, cb)
 	b.MouseButton1Click:Connect(cb)
 end
 
+-- Choice: row with ‹ value › selector
 local function Choice(name, options, def, cb)
 	local f = Row(name, 44)
 	local idx = def
+
 	local l = Instance.new("TextLabel")
 	l.Size = UDim2.new(1, -190, 1, 0)
 	l.Position = UDim2.new(0, 14, 0, 0)
@@ -532,6 +573,7 @@ local function Choice(name, options, def, cb)
 	l.Font = Enum.Font.GothamMedium
 	l.TextXAlignment = Enum.TextXAlignment.Left
 	l.Parent = f
+
 	local function mk(txt, x)
 		local b = Instance.new("TextButton")
 		b.Size = UDim2.new(0, 26, 0, 26)
@@ -549,8 +591,10 @@ local function Choice(name, options, def, cb)
 		b.MouseLeave:Connect(function() Tw(b, 0.12, {BackgroundColor3 = T.SwitchOff}) end)
 		return b
 	end
+
 	local prev = mk("‹", -156)
 	local nextB = mk("›", -40)
+
 	local val = Instance.new("TextLabel")
 	val.Size = UDim2.new(0, 84, 0, 26)
 	val.Position = UDim2.new(1, -126, 0.5, -13)
@@ -560,6 +604,7 @@ local function Choice(name, options, def, cb)
 	val.TextSize = 13
 	val.Font = Enum.Font.GothamBold
 	val.Parent = f
+
 	local function step(d)
 		idx = ((idx - 1 + d) % #options) + 1
 		val.Text = options[idx]
@@ -569,7 +614,7 @@ local function Choice(name, options, def, cb)
 	nextB.MouseButton1Click:Connect(function() step(1) end)
 end
 
--- ========== KEYS / LANES ==========
+-- ========== KEYS ==========
 local PUNCT = {
 	[","] = Enum.KeyCode.Comma, ["."] = Enum.KeyCode.Period, [";"] = Enum.KeyCode.Semicolon,
 	["/"] = Enum.KeyCode.Slash, ["'"] = Enum.KeyCode.Quote, ["["] = Enum.KeyCode.LeftBracket,
@@ -577,6 +622,20 @@ local PUNCT = {
 	["`"] = Enum.KeyCode.Backquote, ["\\"] = Enum.KeyCode.BackSlash,
 }
 local DIGITS = {"Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"}
+
+-- named keys (used for 6th lane / pedal labels like SPACE, SHIFT ...)
+local KEYNAMES = {
+	space = Enum.KeyCode.Space, spacebar = Enum.KeyCode.Space,
+	shift = Enum.KeyCode.LeftShift, lshift = Enum.KeyCode.LeftShift, leftshift = Enum.KeyCode.LeftShift,
+	rshift = Enum.KeyCode.RightShift, rightshift = Enum.KeyCode.RightShift,
+	ctrl = Enum.KeyCode.LeftControl, lctrl = Enum.KeyCode.LeftControl, leftctrl = Enum.KeyCode.LeftControl,
+	control = Enum.KeyCode.LeftControl, rctrl = Enum.KeyCode.RightControl, rightctrl = Enum.KeyCode.RightControl,
+	alt = Enum.KeyCode.LeftAlt, lalt = Enum.KeyCode.LeftAlt, ralt = Enum.KeyCode.RightAlt,
+	enter = Enum.KeyCode.Return, ["return"] = Enum.KeyCode.Return,
+	tab = Enum.KeyCode.Tab, backspace = Enum.KeyCode.Backspace, bksp = Enum.KeyCode.Backspace,
+	up = Enum.KeyCode.Up, down = Enum.KeyCode.Down, left = Enum.KeyCode.Left, right = Enum.KeyCode.Right,
+	["↑"] = Enum.KeyCode.Up, ["↓"] = Enum.KeyCode.Down, ["←"] = Enum.KeyCode.Left, ["→"] = Enum.KeyCode.Right,
+}
 
 local function CharToKey(ch)
 	if PUNCT[ch] then return PUNCT[ch] end
@@ -586,17 +645,32 @@ local function CharToKey(ch)
 	return nil
 end
 
+local function TextToKey(txt)
+	local t = (txt:gsub("[%s%-_]", ""))
+	if t == "" or #t > 12 then return nil end
+	local named = KEYNAMES[t:lower()]
+	if named then return named end
+	if #t == 1 then return CharToKey(t) end
+	return nil
+end
+
 local function KeyDown(k) pcall(function() VIM:SendKeyEvent(true, k, false, game) end) end
 local function KeyUp(k)   pcall(function() VIM:SendKeyEvent(false, k, false, game) end) end
 
+-- ========== ENGINE STATE ==========
 local Lanes = {}
 local LaneTol = 40
-local Rec = {}
-local recsHooked = false
+local LaneSigCur = ""
+local Rec, Active, Pool = {}, {}, {}
+local PoolPtr = 1
 local frameN = 0
 local avgDt = 1 / 60
-local lastDetect = 0
 local Stats = {hits = 0}
+local VSamp, WSamp = {}, {}
+local NoteV, NoteW = nil, nil
+local HoldList = {}
+local recsHooked = false
+local laneMiss = 0
 
 local function GuiOffset(el)
 	local g = el:FindFirstAncestorWhichIsA("ScreenGui")
@@ -616,9 +690,41 @@ local function IsShown(o)
 	return true
 end
 
+local function Push(arr, v, maxn)
+	arr[#arr + 1] = v
+	if #arr > maxn then table.remove(arr, 1) end
+end
+
+local function Percentile(arr, p)
+	local t = table.clone(arr)
+	table.sort(t)
+	return t[math.max(1, math.ceil(#t * p))]
+end
+
+-- least-squares line through (t, y) samples -> slope, rms error, mean t, mean y
+local function Fit(ts, ys, n)
+	local tm, ym = 0, 0
+	for i = 1, n do tm = tm + ts[i] ym = ym + ys[i] end
+	tm, ym = tm / n, ym / n
+	local sxx, sxy = 0, 0
+	for i = 1, n do
+		local d = ts[i] - tm
+		sxx = sxx + d * d
+		sxy = sxy + d * (ys[i] - ym)
+	end
+	if sxx < 1e-9 then return 0, 0, tm, ym end
+	local slope = sxy / sxx
+	local rss = 0
+	for i = 1, n do
+		local e = ys[i] - (ym + slope * (ts[i] - tm))
+		rss = rss + e * e
+	end
+	return slope, math.sqrt(rss / n), tm, ym
+end
+
 local function PressLane(lane, dur)
 	if lane.down then KeyUp(lane.key) end
-	lane.token = (lane.token or 0) + 1
+	lane.token = lane.token + 1
 	local tk = lane.token
 	lane.down = true
 	lane.lastPress = os.clock()
@@ -648,164 +754,151 @@ function ReleaseAll()
 			KeyUp(ln.key)
 		end
 	end
-	for _, r in pairs(Rec) do
-		r.holding = false
+	HoldList = {}
+end
+
+-- ========== AUTO LANE DETECTION (5 / 6 / any count) ==========
+-- Lanes come from the key labels on screen: text labels whose text is a key
+-- (X C N M , ... or SPACE/SHIFT for a pedal lane) sitting in one horizontal
+-- row. Re-scanned in the background, so switching 4-key / 5-key / 6-key
+-- (e.g. drums with double pedal) is picked up automatically.
+local function ScanLanes()
+	local pg = LP:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+
+	local found, n = {}, 0
+	for _, o in ipairs(pg:GetDescendants()) do
+		n = n + 1
+		if n % 700 == 0 then task.wait() end
+		if (o:IsA("TextLabel") or o:IsA("TextButton")) and o.Text ~= "" and #o.Text <= 14 then
+			local key = TextToKey(o.Text)
+			if key and o.AbsoluteSize.X > 4 and IsShown(o) then
+				local off = GuiOffset(o)
+				found[#found + 1] = {
+					ch = o, key = key, off = off,
+					x = o.AbsolutePosition.X + o.AbsoluteSize.X * 0.5,
+					y = o.AbsolutePosition.Y + off + o.AbsoluteSize.Y * 0.5,
+				}
+			end
+		end
 	end
+
+	table.sort(found, function(a, b) return a.y < b.y end)
+
+	local best
+	local i = 1
+	while i <= #found do
+		local group = {found[i]}
+		local j = i + 1
+		while j <= #found and math.abs(found[j].y - found[i].y) <= 14 do
+			group[#group + 1] = found[j]
+			j = j + 1
+		end
+		table.sort(group, function(a, b) return a.x < b.x end)
+		local dedup = {}
+		for _, g in ipairs(group) do
+			local last = dedup[#dedup]
+			if not last or math.abs(g.x - last.x) >= 20 then dedup[#dedup + 1] = g end
+		end
+		if #dedup >= 3 and #dedup <= 9 then
+			if not best or #dedup > #best or (#dedup == #best and dedup[1].y > best[1].y) then
+				best = dedup
+			end
+		end
+		i = j
+	end
+	return best
 end
 
-	
-
-function DetectLanes(verbose)
-    local pg = LP:FindFirstChild("PlayerGui")
-    if not pg then return false end
-
-    local track = pg:FindFirstChild("NoteLaneUI", true)
-    if not track then
-        if verbose then Notif("NoteLaneUI tidak ditemukan") end
-        return false
-    end
-
-    track = track:FindFirstChild("Track")
-    if not track then
-        if verbose then Notif("Track tidak ditemukan") end
-        return false
-    end
-
-    local container = track:FindFirstChild("HitContainer")
-    if not container then
-        if verbose then Notif("HitContainer tidak ditemukan") end
-        return false
-    end
-
-    local found = {}
-    local validKeys = {
-        Z = true, X = true, C = true,
-        N = true, M = true, [","] = true
-    }
-
-    for _, o in ipairs(container:GetDescendants()) do
-        if o:IsA("TextLabel") or o:IsA("TextButton") then
-            local t = o.Text:gsub("%s+", ""):upper()
-
-            if validKeys[t] and IsShown(o) then
-                local off = GuiOffset(o)
-                table.insert(found, {
-                    ch = o,
-                    key = CharToKey(t),
-                    off = off,
-                    x = o.AbsolutePosition.X + o.AbsoluteSize.X * 0.5,
-                    y = o.AbsolutePosition.Y + off + o.AbsoluteSize.Y * 0.5
-                })
-            end
-        end
-    end
-
-    table.sort(found, function(a, b)
-        return a.x < b.x
-    end)
-
-    -- Hapus duplikat
-    local unique = {}
-    for _, item in ipairs(found) do
-        local last = unique[#unique]
-        if not last or math.abs(item.x - last.x) > 20 then
-            table.insert(unique, item)
-        end
-    end
-
-    if #unique < 2 or #unique > 6 then
-        if verbose then
-            Notif("Jumlah lane tidak valid: " .. #unique)
-        end
-        return false
-    end
-
-    -- Validasi jarak horizontal
-    local diffs = {}
-    for i = 2, #unique do
-        diffs[#diffs + 1] = unique[i].x - unique[i - 1].x
-    end
-
-    table.sort(diffs)
-    local spacing = diffs[math.ceil(#diffs / 2)]
-
-    for _, d in ipairs(diffs) do
-        if d < spacing * 0.60 or d > spacing * 1.40 then
-            if verbose then Notif("Posisi lane tidak konsisten") end
-            return false
-        end
-    end
-
-    ReleaseAll()
-    Lanes = {}
-
-    for _, g in ipairs(unique) do
-        table.insert(Lanes, {
-            ch = g.ch,
-            key = g.key,
-            off = g.off,
-            x = g.x,
-            y = g.y,
-            token = 0,
-            down = false,
-            lastPress = 0,
-            holdBusy = false
-        })
-    end
-
-    LaneTol = math.max(spacing * 0.48, 10)
-
-    local modes = {
-        [2] = "2-Key",
-        [3] = "3-Key",
-        [4] = "4-Key",
-        [5] = "5-Key",
-        [6] = "Double Pedal"
-    }
-
-    print("===== BZX LANE DETECTION =====")
-    print("Mode:", modes[#Lanes])
-    print("Jumlah:", #Lanes)
-
-    for i, ln in ipairs(Lanes) do
-        print(i, ln.key.Name, ln.x, ln.y)
-    end
-
-    print("==============================")
-
-    if verbose then
-        Notif("Terdeteksi " .. modes[#Lanes])
-    end
-
-    return true
+local function LaneSig(list)
+	local parts = {}
+	for _, l in ipairs(list) do
+		parts[#parts + 1] = l.key.Name .. ":" .. math.floor(l.x / 4)
+	end
+	return table.concat(parts, "|")
 end
 
--- ========== NOTE TRACKING (strict) ==========
-local function IsLikelyNote(o)
-	if not o:IsA("GuiObject") then return false end
-	if o:IsA("ScrollingFrame") or o:IsA("TextBox") or o:IsA("TextLabel") or o:IsA("TextButton") then return false end
-	if not (o:IsA("ImageLabel") or o:IsA("Frame") or o:IsA("ImageButton")) then return false end
-	if o:IsDescendantOf(SG) then return false end
-	local s = o.AbsoluteSize
-	-- realistic note size range
-	if s.X < 6 or s.X > 110 then return false end
-	if s.Y < 6 or s.Y > 480 then return false end
-	return true
+local function ResetRec(r)
+	r.n, r.ts, r.ys, r.y0 = 0, {}, {}, nil
+	r.armed, r.pressed, r.done, r.counted = false, false, false, false
+	r.qual, r.vy, r.idle, r.slow = false, 0, 0, false
+end
+
+local function ApplyLanes(list, verbose)
+	ReleaseAll()
+	Lanes = {}
+	for _, g in ipairs(list) do
+		Lanes[#Lanes + 1] = {ch = g.ch, key = g.key, off = g.off, x = g.x, y = g.y, token = 0, down = false, lastPress = 0}
+	end
+	if #Lanes >= 2 then
+		local diffs = {}
+		for k = 2, #Lanes do diffs[#diffs + 1] = Lanes[k].x - Lanes[k - 1].x end
+		table.sort(diffs)
+		LaneTol = math.max(diffs[math.ceil(#diffs / 2)] * 0.55, 12)
+	end
+	LaneSigCur = LaneSig(list)
+	VSamp, WSamp, NoteV, NoteW = {}, {}, nil, nil
+	for _, r in pairs(Rec) do ResetRec(r) end
+	if verbose then Notif(#Lanes .. " lane terdeteksi") end
+end
+
+function ForceLaneScan()
+	task.spawn(function()
+		local ok, res = pcall(ScanLanes)
+		if ok and res then
+			ApplyLanes(res, true)
+		else
+			Notif("Lane tidak ketemu")
+		end
+	end)
+end
+
+task.spawn(function()
+	while true do
+		task.wait(1.5)
+		if S.Auto then
+			local ok, res = pcall(ScanLanes)
+			if ok and res then
+				laneMiss = 0
+				if LaneSig(res) ~= LaneSigCur then ApplyLanes(res, true) end
+			elseif ok then
+				laneMiss = laneMiss + 1
+				if laneMiss >= 3 and #Lanes > 0 then
+					ReleaseAll()
+					Lanes = {}
+					LaneSigCur = ""
+				end
+			end
+		end
+	end
+end)
+
+local function NearestLane(cx)
+	local best, bd = nil, LaneTol
+	for _, ln in ipairs(Lanes) do
+		local d = math.abs(cx - ln.x)
+		if d <= bd then best, bd = ln, d end
+	end
+	return best
+end
+
+-- ========== NOTE TRACKING ==========
+local function NewRec(el)
+	return {
+		off = GuiOffset(el), ts = {}, ys = {}, n = 0, idle = 0, vy = 0,
+		phase = math.random(0, 7), fresh = nil, ignoreUntil = 0,
+	}
 end
 
 local function TrackEl(o)
-	if Rec[o] then return end
-	if not IsLikelyNote(o) then return end
-	Rec[o] = {
-		off = GuiOffset(o),
-		vy = 0,
-		idle = 0,
-		phase = math.random(0, 5),
-		samples = 0,
-		hist = {},
-		travel = 0,       -- total downward distance since track start
-		startY = nil,
-	}
+	if o:IsA("GuiObject") and not o:IsA("ScrollingFrame") and not o:IsA("TextBox") and not Rec[o] then
+		local r = NewRec(o)
+		Rec[o] = r
+		Pool[#Pool + 1] = o
+		-- brand new elements are watched every frame for a short while
+		r.fresh = os.clock() + 1.2
+		Active[o] = r
+	end
 end
 
 local function HookRecs()
@@ -815,26 +908,18 @@ local function HookRecs()
 	recsHooked = true
 	pg.DescendantAdded:Connect(TrackEl)
 	pg.DescendantRemoving:Connect(function(o)
-		local r = Rec[o]
-		if r then
-			if r.holding and r.lane then ReleaseLane(r.lane, r.tk) end
-			Rec[o] = nil
-		end
+		Rec[o] = nil
+		Active[o] = nil
 	end)
-	for _, o in ipairs(pg:GetDescendants()) do TrackEl(o) end
+	for _, o in ipairs(pg:GetDescendants()) do
+		if o:IsA("GuiObject") and not o:IsA("ScrollingFrame") and not o:IsA("TextBox") and not Rec[o] then
+			Rec[o] = NewRec(o)
+			Pool[#Pool + 1] = o
+		end
+	end
 end
 
-local function ResetRec(r)
-	if r.holding and r.lane then ReleaseLane(r.lane, r.tk) end
-	r.armed, r.pressed, r.holding, r.done = false, false, false, false
-	r.tk = nil
-	r.samples = 0
-	r.hist = {}
-	r.vy = 0
-	r.travel = 0
-	r.startY = nil
-end
-
+-- offset (ms) relative to the perfect moment. + = late, - = early
 local function PickOffsetMs()
 	local mode = S.Judge
 	if mode == 4 then
@@ -847,8 +932,21 @@ local function PickOffsetMs()
 		return (math.random() * 2 - 1) * S.Humanize
 	end
 	local mag = (mode == 2) and S.GreatMs or S.GoodMs
-	mag = mag * (0.88 + math.random() * 0.24)
+	mag = mag * (0.8 + math.random() * 0.4)
 	return math.random() < 0.5 and -mag or mag
+end
+
+-- find a sustain tail that belongs to the note head that is about to be hit
+local function FindTail(lane, head)
+	for el2, r2 in pairs(Active) do
+		if r2.kind == "tail" and r2.lane == lane and r2.vy >= 60 and r2.top then
+			local bottom = r2.top + r2.h
+			if r2.top < head.yfit - head.w * 1.5 and bottom >= head.yfit - head.w and bottom <= head.yfit + head.w * 1.5 then
+				return el2
+			end
+		end
+	end
+	return nil
 end
 
 -- ========== DEBUG OVERLAY ==========
@@ -868,45 +966,68 @@ local function OvFrame(i)
 	end
 	return f
 end
+
 local function HideOverlayFrom(i)
 	for k = i, #OV do OV[k].Visible = false end
 end
 
 -- ========== MAIN ENGINE ==========
 RS.RenderStepped:Connect(function(dt)
-	avgDt = avgDt + (math.clamp(dt, 0.001, 0.1) - avgDt) * 0.12
-	if not S.Auto then
+	avgDt = avgDt + (math.clamp(dt, 0.001, 0.2) - avgDt) * 0.1
+
+	if not S.Auto or #Lanes == 0 then
 		if #OV > 0 then HideOverlayFrom(1) end
 		return
 	end
+
 	frameN = frameN + 1
 	local now = os.clock()
+	local halfFrame = avgDt * 500
+	local lead = S.LeadMs
+	local minW = S.MinW
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1366, 768)
+	local minTravel = vp.Y * S.MinTravelPct / 100
 
-	if #Lanes == 0 then
-		if now - lastDetect > 0.8 then lastDetect = now DetectLanes() end
-	elseif now - lastDetect > 4 or (frameN % 24 == 0 and LanesInvalid()) then
-		if now - lastDetect > 0.8 then lastDetect = now DetectLanes() end
-	end
-	if #Lanes == 0 then return end
-
-	-- refresh lane positions
-	local minLaneY, maxLaneY = math.huge, -math.huge
 	for _, ln in ipairs(Lanes) do
 		local ch = ln.ch
 		if ch.Parent then
 			local p, s = ch.AbsolutePosition, ch.AbsoluteSize
 			ln.x = p.X + s.X * 0.5
 			ln.y = p.Y + ln.off + s.Y * 0.5
-			if ln.y < minLaneY then minLaneY = ln.y end
-			if ln.y > maxLaneY then maxLaneY = ln.y end
+		end
+		ln.holdBusy = false
+	end
+	for _, h in ipairs(HoldList) do h.lane.holdBusy = true end
+
+	-- 1) rotating scan of every GUI element: pick up the ones aligned with a lane
+	local poolN = #Pool
+	if poolN > 0 then
+		for _ = 1, 150 do
+			if PoolPtr > #Pool then PoolPtr = 1 end
+			local el = Pool[PoolPtr]
+			local rec = el and Rec[el]
+			if not el then break end
+			if not rec or not el.Parent then
+				Pool[PoolPtr] = Pool[#Pool]
+				Pool[#Pool] = nil
+				Active[el] = nil
+				if #Pool == 0 then break end
+			else
+				if not Active[el] and now >= rec.ignoreUntil then
+					local pos, size = el.AbsolutePosition, el.AbsoluteSize
+					if size.X >= 1 and size.X <= LaneTol * 2.6 and size.Y >= 1 and size.Y < 700
+						and NearestLane(pos.X + size.X * 0.5) then
+						Active[el] = rec
+					end
+				end
+				PoolPtr = PoolPtr + 1
+			end
 		end
 	end
-	local hitLine = (minLaneY + maxLaneY) * 0.5 + S.LineOffset
 
-	local halfFrame = avgDt * 500
-	local lead = S.LeadMs + S.InputLagMs
-	local ovIdx = 0
+	-- 2) per-frame tracking of lane-aligned elements
 	local overlay = S.Overlay
+	local ovIdx = 0
 
 	if overlay then
 		for _, ln in ipairs(Lanes) do
@@ -921,176 +1042,184 @@ RS.RenderStepped:Connect(function(dt)
 		end
 	end
 
-	for el, rec in pairs(Rec) do
+	for el, rec in pairs(Active) do
 		if not el.Parent then
+			Active[el] = nil
 			Rec[el] = nil
 			continue
 		end
-		-- drop if it no longer looks like a note
-		if not IsLikelyNote(el) then
-			if rec.holding and rec.lane then ReleaseLane(rec.lane, rec.tk) end
-			Rec[el] = nil
-			continue
-		end
-		if rec.idle > 16 and (frameN + rec.phase) % 8 ~= 0 then continue end
+		if rec.slow and (frameN + rec.phase) % 8 ~= 0 then continue end
 
 		local pos, size = el.AbsolutePosition, el.AbsoluteSize
+		local w, h = size.X, size.Y
 		local top = pos.Y + rec.off
-		local cy = top + size.Y * 0.5
-		local cx = pos.X + size.X * 0.5
+		local cy = top + h * 0.5
+		local cx = pos.X + w * 0.5
+		local lane = NearestLane(cx)
 
-		if rec.startY == nil then rec.startY = cy end
+		local kind
+		if lane and h < 700 then
+			if w >= minW and h <= w * 2.5 and w <= LaneTol * 2.6 then
+				kind = "note"
+			elseif h >= 40 and h >= w * 2.5 and w >= 1 and w <= LaneTol * 1.5 then
+				kind = "tail"
+			end
+		end
 
-		-- velocity
+		if not kind then
+			rec.kind = nil
+			ResetRec(rec)
+			if not (rec.fresh and now < rec.fresh) then
+				Active[el] = nil
+				rec.ignoreUntil = now + 2
+			end
+			continue
+		end
+
+		rec.kind, rec.lane = kind, lane
+
 		if rec.t then
-			local ddt = now - rec.t
-			if ddt > 0.0008 then
-				local dy = cy - rec.cy
-				if dy < -30 then
-					-- jumped upward = pooled note recycled
-					ResetRec(rec)
-					rec.startY = cy
-				else
-					local instant = dy / ddt
-					local h = rec.hist
-					h[#h + 1] = instant
-					if #h > 5 then table.remove(h, 1) end
-
-					local sum, n, ref = 0, 0, h[#h]
-					for _, v in ipairs(h) do
-						if math.abs(v - ref) < 600 then
-							sum = sum + v
-							n = n + 1
-						end
-					end
-					local avg = n > 0 and (sum / n) or instant
-					local alpha = math.clamp(ddt * 14, 0.2, 0.55)
-					rec.vy = rec.vy * (1 - alpha) + avg * alpha
-					rec.samples = (rec.samples or 0) + 1
-					if dy > 0 then rec.travel = (rec.travel or 0) + dy end
-				end
-				if math.abs(dy) < 0.03 then
-					rec.idle = rec.idle + 1
-				else
-					rec.idle = 0
-				end
+			local dy = cy - rec.cy
+			if dy < -40 then
+				-- element jumped back to the top: pooled note reused
+				ResetRec(rec)
+			elseif math.abs(dy) < 0.05 then
+				rec.idle = rec.idle + 1
+			else
+				if rec.slow then ResetRec(rec) end
+				rec.idle = 0
 			end
 		end
-		rec.t, rec.cy, rec.cx = now, cy, cx
+		rec.t, rec.cy, rec.top, rec.cx, rec.w, rec.h = now, cy, top, cx, w, h
+		rec.slow = rec.idle > 40
 
-		-- hold release
-		if rec.holding and rec.lane then
-			local lineY = rec.lane.y + S.LineOffset
-			local tailTtl = rec.vy > 1 and (lineY - top) / rec.vy or 0
-			if tailTtl * 1000 <= lead - 10 + halfFrame or not el.Visible then
-				ReleaseLane(rec.lane, rec.tk)
-				rec.holding = false
-				rec.done = true
-			end
+		-- sample ring (last 6 frames)
+		local n = rec.n + 1
+		rec.ts[n] = now
+		rec.ys[n] = cy
+		if n > 6 then
+			table.remove(rec.ts, 1)
+			table.remove(rec.ys, 1)
+			n = 6
+		end
+		rec.n = n
+		if n == 1 then rec.y0 = cy end
+
+		if n >= 3 then
+			local slope, rms, tm, ym = Fit(rec.ts, rec.ys, n)
+			rec.vy, rec.rms = slope, rms
+			rec.yfit = ym + slope * (now - tm)
+		else
+			rec.yfit = cy
+			rec.rms = 99
 		end
 
-		--[[
-			Strict gate before any press consideration:
-			- real downward speed
-			- enough samples
-			- has actually traveled downward
-			- still above the hit region (not already past)
-			- not idle / dead velocity
-		]]
-		local aboveLine = cy < hitLine + 40
-		local realMotion = rec.vy > 55 and rec.samples >= 5 and (rec.travel or 0) > 18
-		local stillAlive = rec.idle < 4
+		local par = Rec[el.Parent]
+		rec.child = (par ~= nil and par.kind == "note" and par.vy >= 60)
 
-		if realMotion and stillAlive and aboveLine and not rec.done
-			and size.X >= 6 and size.X <= LaneTol * 2.4 and size.Y < 480 then
+		local travel = rec.yfit - (rec.y0 or rec.yfit)
+		rec.qual = (kind == "note" and n >= 4 and rec.vy >= 60 and rec.rms <= 8 and travel >= minTravel)
 
-			local lane = NearestLane(cx)
-			if lane then
-				rec.lane = lane
-				local isHold = S.Holds and size.Y > 42 and size.Y > size.X * 2.15
-				local head = isHold and (top + size.Y) or cy
-				local lineY = lane.y + S.LineOffset
-				local dist = lineY - head
-				local ttl = dist / rec.vy
+		if rec.qual and not rec.child then
+			-- learn scroll speed and note size from confirmed notes
+			if not rec.counted then
+				rec.counted = true
+				Push(VSamp, rec.vy, 40)
+				Push(WSamp, rec.w, 40)
+				if #VSamp >= 6 then NoteV = Percentile(VSamp, 0.5) end
+				if #WSamp >= 8 then NoteW = Percentile(WSamp, 0.75) end
+			end
 
-				-- kill if velocity died while armed
-				if rec.armed and rec.vy < 30 then
-					rec.armed = false
-					rec.done = true
-				end
+			if not rec.done then
+				local sizeOk = (not NoteW) or math.abs(rec.w - NoteW) <= NoteW * 0.4
+				if sizeOk then
+					local vyUsed = rec.vy
+					if NoteV and math.abs(rec.vy - NoteV) <= NoteV * 0.12 then vyUsed = NoteV end
+					local lineY = lane.y + S.LineOffset
+					local ttl = (lineY - rec.yfit) / vyUsed
 
-				-- only arm while clearly still approaching from above
-				if not rec.armed and not rec.pressed then
-					if dist > 4 and ttl > 0.02 and ttl < 2.8 then
-						rec.armed = true
-						rec.offMs = PickOffsetMs()
-					elseif dist < -12 then
-						rec.done = true
-					end
-				end
-
-				if rec.armed and not rec.pressed then
-					local targetMs = lead - rec.offMs + halfFrame
-					-- must still be above or very near the line
-					if dist > -6 and ttl * 1000 <= targetMs then
-						rec.pressed = true
-						local cooling = (now - (lane.lastPress or 0)) < 0.028
-						if not cooling and not lane.holdBusy and IsShown(el) then
-							if isHold then
-								rec.holding = true
-								rec.tk = PressLane(lane, nil)
-							else
-								PressLane(lane, S.TapMs / 1000)
-								rec.done = true   -- tap is finished, never re-hit
-							end
-							Stats.hits = Stats.hits + 1
+					if not rec.armed then
+						if ttl > -0.03 then
+							rec.armed = true
+							rec.offMs = PickOffsetMs()
 						else
-							-- failed to press (cooling), allow retry next frames only if still approaching
-							rec.pressed = false
+							rec.done = true
 						end
-					elseif dist < -10 then
-						rec.done = true
+					end
+
+					if rec.armed and not rec.pressed then
+						local ttlMs = ttl * 1000
+						if ttlMs < -(math.abs(rec.offMs) + 2 * halfFrame + 40) then
+							rec.done = true -- too late, never press after the note passed
+						elseif ttlMs <= lead - rec.offMs + halfFrame then
+							rec.pressed = true
+							if (now - lane.lastPress) >= 0.045 and not lane.holdBusy and IsShown(el) then
+								Stats.hits = Stats.hits + 1
+								local tail = S.Holds and FindTail(lane, rec) or nil
+								if tail then
+									local tk = PressLane(lane, nil)
+									HoldList[#HoldList + 1] = {lane = lane, tk = tk, tail = tail, t0 = now, vy = vyUsed}
+									lane.holdBusy = true
+								else
+									PressLane(lane, S.TapMs / 1000)
+								end
+							end
+						end
 					end
 				end
-
-				if overlay and ovIdx < 55 then
-					ovIdx = ovIdx + 1
-					local f = OvFrame(ovIdx)
-					f.Visible = true
-					f.BackgroundTransparency = 1
-					f.UIStroke.Enabled = true
-					f.UIStroke.Color = rec.pressed and Color3.fromRGB(80, 255, 120)
-						or (rec.armed and Color3.fromRGB(255, 200, 60) or Color3.fromRGB(255, 80, 80))
-					f.Size = UDim2.new(0, size.X, 0, size.Y)
-					f.Position = UDim2.new(0, pos.X, 0, top)
-				end
 			end
-		elseif rec.armed and (not stillAlive or rec.vy < 25) then
-			-- velocity died → abandon
-			rec.armed = false
-			rec.done = true
+
+			if overlay and ovIdx < 60 then
+				ovIdx = ovIdx + 1
+				local f = OvFrame(ovIdx)
+				f.Visible = true
+				f.BackgroundTransparency = 1
+				f.UIStroke.Enabled = true
+				f.UIStroke.Color = rec.pressed and Color3.fromRGB(80, 255, 120) or Color3.fromRGB(255, 220, 60)
+				f.Size = UDim2.new(0, w, 0, h)
+				f.Position = UDim2.new(0, pos.X, 0, top)
+			end
 		end
 	end
 
-	for _, ln in ipairs(Lanes) do ln.holdBusy = false end
-	for _, r in pairs(Rec) do
-		if r.holding and r.lane then r.lane.holdBusy = true end
+	-- 3) release sustained notes when their tail reaches the line
+	for i = #HoldList, 1, -1 do
+		local hd = HoldList[i]
+		local tr = Rec[hd.tail]
+		local release = false
+		if not tr or not hd.tail.Parent or not tr.top or now - hd.t0 > 15 then
+			release = true
+		else
+			local vy = (tr.vy >= 60) and tr.vy or hd.vy
+			local lineY = hd.lane.y + S.LineOffset
+			local ttl = (lineY - tr.top) / vy
+			if ttl * 1000 <= lead - 10 + halfFrame then release = true end
+		end
+		if release then
+			ReleaseLane(hd.lane, hd.tk)
+			table.remove(HoldList, i)
+		end
 	end
+
 	if overlay then HideOverlayFrom(ovIdx + 1) elseif #OV > 0 then HideOverlayFrom(1) end
 end)
 
+local lowFps, warned = 0, false
 task.spawn(function()
 	while true do
-		local txt
+		local fps = math.floor(1 / math.max(avgDt, 0.001) + 0.5)
 		if S.Auto then
-			txt = string.format("Auto: ON  [%s]  |  %s  |  Lanes: %d",
-				S.AutoKeyName,
-				(S.Judge == 4 and "Random" or JUDGE_NAMES[S.Judge]),
-				#Lanes)
+			StatusLabel.Text = string.format("Auto: ON [P]  |  %s  |  %d lane  |  %d FPS",
+				(S.Judge == 4 and "Random" or JUDGE_NAMES[S.Judge]), #Lanes, fps)
+			if fps < 40 then lowFps = lowFps + 1 else lowFps = 0 end
+			if lowFps == 12 and not warned then
+				warned = true
+				Notif("FPS rendah = timing meleset")
+			end
 		else
-			txt = string.format("Auto: OFF  [%s]   Panel: [%s]", S.AutoKeyName, S.PanelKeyName)
+			StatusLabel.Text = "Auto: OFF  [P]"
+			lowFps = 0
 		end
-		StatusLabel.Text = txt
 		task.wait(0.25)
 	end
 end)
@@ -1100,8 +1229,8 @@ function ToggleAuto(v)
 	S.Auto = v
 	if v then
 		HookRecs()
-		lastDetect = 0
-		DetectLanes(true)
+		ForceLaneScan()
+		if S.AutoBoost then BoostAll(true) end
 	else
 		ReleaseAll()
 	end
@@ -1111,21 +1240,30 @@ end
 
 function ScanUI()
 	print("========== BZX SCAN ==========")
-	print("Lanes:", #Lanes, "| LaneTol:", math.floor(LaneTol))
+	print("Lanes:", #Lanes, "| LaneTol:", math.floor(LaneTol), "| scroll speed:", NoteV and math.floor(NoteV) or "?", "| note width:", NoteW and math.floor(NoteW) or "?")
 	for i, ln in ipairs(Lanes) do
 		print(i, ln.key.Name, "x", math.floor(ln.x), "y", math.floor(ln.y), ln.ch:GetFullName())
 	end
-	local n, moving = 0, {}
-	for el, r in pairs(Rec) do
-		n = n + 1
-		if r.vy > 40 then moving[#moving + 1] = {el = el, r = r} end
+	local act, qual = 0, {}
+	for el, r in pairs(Active) do
+		act = act + 1
+		if r.qual then qual[#qual + 1] = {el = el, r = r} end
 	end
-	print("Tracked:", n, "| moving:", #moving)
-	for i = 1, math.min(#moving, 15) do
-		local m = moving[i]
-		print(i, m.el.ClassName, m.el:GetFullName(),
-			math.floor(m.el.AbsoluteSize.X) .. "x" .. math.floor(m.el.AbsoluteSize.Y),
-			"vy", math.floor(m.r.vy), "travel", math.floor(m.r.travel or 0))
+	print("GUI elements:", #Pool, "| active:", act, "| confirmed notes now:", #qual)
+	for i = 1, math.min(#qual, 15) do
+		local q = qual[i]
+		print(i, q.el:GetFullName(), "w", math.floor(q.r.w), "h", math.floor(q.r.h), "vy", math.floor(q.r.vy))
+	end
+	print("Key-like text labels on screen:")
+	local pg = LP:FindFirstChild("PlayerGui")
+	if pg then
+		local c = 0
+		for _, o in ipairs(pg:GetDescendants()) do
+			if (o:IsA("TextLabel") or o:IsA("TextButton")) and o.Text ~= "" and #o.Text <= 14 and TextToKey(o.Text) and IsShown(o) then
+				c = c + 1
+				if c <= 30 then print("  '" .. o.Text .. "'", o:GetFullName()) end
+			end
+		end
 	end
 	print("==============================")
 	Notif("Scan -> console (F9)")
@@ -1164,8 +1302,8 @@ function ApplyPost()
 		end
 	end
 	for _, v in ipairs(Lighting:GetDescendants()) do pcall(handle, v) end
-	if Cam then
-		for _, v in ipairs(Cam:GetDescendants()) do pcall(handle, v) end
+	if workspace.CurrentCamera then
+		for _, v in ipairs(workspace.CurrentCamera:GetDescendants()) do pcall(handle, v) end
 	end
 end
 
@@ -1261,13 +1399,13 @@ function CleanMemory()
 	Notif(ok and "Memory cleaned" or "GC tidak didukung")
 end
 
-function BoostAll()
+function BoostAll(silent)
 	S.NoPost, S.NoShadows, S.LowQuality = true, true, true
 	S.NoParticles, S.NoDecals, S.HideOthers = true, true, true
 	S.FPSUnlock = true
 	ApplyAntiLag()
-	if CurrentBuild then CurrentBuild() end
-	Notif("Boost FPS ON")
+	if CurrentTabId == "anti" and CurrentBuild then CurrentBuild() end
+	if not silent then Notif("Boost FPS ON") end
 end
 
 function ResetAntiLag()
@@ -1275,7 +1413,7 @@ function ResetAntiLag()
 	S.NoParticles, S.SmoothMat, S.NoDecals = false, false, false
 	S.HideOthers, S.No3D, S.FPSUnlock = false, false, false
 	ApplyAntiLag()
-	if CurrentBuild then CurrentBuild() end
+	if CurrentTabId == "anti" and CurrentBuild then CurrentBuild() end
 	Notif("Anti Lag reset")
 end
 
@@ -1313,9 +1451,11 @@ end
 local function BuildMain()
 	Clear()
 	Section("AUTO PLAY")
-	AutoSet = Toggle("Auto Play (" .. S.AutoKeyName .. ")", S.Auto, function(v) ToggleAuto(v) end)
+	AutoSet = Toggle("Auto Play (P)", S.Auto, function(v) ToggleAuto(v) end)
 	Choice("Judgement", JUDGE_NAMES, S.Judge, function(i) S.Judge = i end)
 	Toggle("Hold Notes", S.Holds, function(v) S.Holds = v end)
+	Toggle("Auto Boost FPS saat ON", S.AutoBoost, function(v) S.AutoBoost = v end)
+
 	Section("RANDOM MODE")
 	Slider("Perfect %", 0, 100, S.PerfPct, function(v)
 		S.PerfPct = v
@@ -1324,24 +1464,32 @@ local function BuildMain()
 	Slider("Great % (sisanya Good)", 0, 100, S.GreatPct, function(v)
 		S.GreatPct = math.min(v, 100 - S.PerfPct)
 	end)
-	Section("LANES")
-	Btn("Re-detect Lanes", function() ReleaseAll() DetectLanes(true) end)
+
+	Section("LANES (otomatis 4/5/6 lane)")
+	Btn("Re-detect Lanes", function() ForceLaneScan() end)
 	Btn("Release All Keys", function() ReleaseAll() Notif("Keys released") end)
+
 	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
 end
 
 local function BuildTiming()
 	Clear()
 	Section("CALIBRATION")
-	Slider("Lead (ms)  + = lebih awal", -80, 120, S.LeadMs, function(v) S.LeadMs = v end)
-	Slider("Input Lag Bias (ms)", 0, 40, S.InputLagMs, function(v) S.InputLagMs = v end)
+	Slider("Lead (ms)  + = lebih awal", -100, 100, S.LeadMs, function(v) S.LeadMs = v end)
 	Slider("Hit Line Offset (px)", -80, 80, S.LineOffset, function(v) S.LineOffset = v end)
+
 	Section("JUDGEMENT")
-	Slider("Perfect Humanize (ms)", 0, 25, S.Humanize, function(v) S.Humanize = v end)
-	Slider("Great Offset (ms)", 10, 140, S.GreatMs, function(v) S.GreatMs = v end)
-	Slider("Good Offset (ms)", 20, 220, S.GoodMs, function(v) S.GoodMs = v end)
+	Slider("Perfect Humanize (ms)", 0, 30, S.Humanize, function(v) S.Humanize = v end)
+	Slider("Great Offset (ms)", 10, 150, S.GreatMs, function(v) S.GreatMs = v end)
+	Slider("Good Offset (ms)", 20, 250, S.GoodMs, function(v) S.GoodMs = v end)
+
 	Section("INPUT")
-	Slider("Tap Hold Time (ms)", 18, 100, S.TapMs, function(v) S.TapMs = v end)
+	Slider("Tap Hold Time (ms)", 20, 120, S.TapMs, function(v) S.TapMs = v end)
+
+	Section("NOTE FILTER")
+	Slider("Min Note Width (px)", 4, 30, S.MinW, function(v) S.MinW = v end)
+	Slider("Min Travel (% tinggi layar)", 5, 40, S.MinTravelPct, function(v) S.MinTravelPct = v end)
+
 	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
 end
 
@@ -1350,6 +1498,7 @@ local function BuildAntiLag()
 	Section("BOOST")
 	Btn("Boost FPS (All)", function() BoostAll() end)
 	Btn("Reset Anti Lag", function() ResetAntiLag() end)
+
 	Section("GRAPHICS")
 	Toggle("Disable Post-Processing (Blur/DOF)", S.NoPost, function(v) S.NoPost = v ApplyPost() end)
 	Toggle("Disable Shadows", S.NoShadows, function(v) S.NoShadows = v ApplyLighting() end)
@@ -1357,15 +1506,19 @@ local function BuildAntiLag()
 	Toggle("Disable Particles & Trails", S.NoParticles, function(v) S.NoParticles = v ApplyFx() end)
 	Toggle("Smooth Materials", S.SmoothMat, function(v) S.SmoothMat = v ApplyMat() end)
 	Toggle("Remove Textures (3D)", S.NoDecals, function(v) S.NoDecals = v ApplyDecals() end)
+
 	Section("PLAYERS / RENDER")
 	Toggle("Hide Other Players", S.HideOthers, function(v) S.HideOthers = v ApplyHide() end)
 	Toggle("Disable 3D Rendering", S.No3D, function(v) S.No3D = v ApplyRender3D() end)
+
 	Section("FPS")
 	Toggle("FPS Unlocker", S.FPSUnlock, function(v) S.FPSUnlock = v ApplyFps() end)
 	Slider("FPS Cap (0=Unlim)", 0, 360, S.FPSCap, function(v) S.FPSCap = v ApplyFps() end)
+
 	Section("MEMORY")
 	Btn("Clean Memory", function() CleanMemory() end)
 	Toggle("Auto Clean (30s)", S.AutoClean, function(v) S.AutoClean = v end)
+
 	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
 end
 
@@ -1374,43 +1527,7 @@ local function BuildDebug()
 	Section("DEBUG")
 	Toggle("Overlay (garis lane + kotak note)", S.Overlay, function(v) S.Overlay = v end)
 	Btn("Scan UI (print ke console)", function() ScanUI() end)
-	Btn("Re-detect Lanes", function() ReleaseAll() DetectLanes(true) end)
-	Section("KEYBINDS")
-	local autoLbl = Instance.new("TextLabel")
-	autoLbl.Name = "AutoKeyLabel"
-	autoLbl.Size = UDim2.new(1, -6, 0, 28)
-	autoLbl.BackgroundTransparency = 1
-	autoLbl.Text = "Auto Play key:  " .. S.AutoKeyName
-	autoLbl.TextColor3 = T.SubText
-	autoLbl.TextSize = 13
-	autoLbl.Font = Enum.Font.GothamMedium
-	autoLbl.TextXAlignment = Enum.TextXAlignment.Left
-	autoLbl.Parent = Content
-	Btn("Set Auto Play Key...", function()
-		listeningFor = "Auto"
-		Notif("Press any key for Auto...")
-	end)
-	local panelLbl = Instance.new("TextLabel")
-	panelLbl.Name = "PanelKeyLabel"
-	panelLbl.Size = UDim2.new(1, -6, 0, 28)
-	panelLbl.BackgroundTransparency = 1
-	panelLbl.Text = "Panel key:  " .. S.PanelKeyName
-	panelLbl.TextColor3 = T.SubText
-	panelLbl.TextSize = 13
-	panelLbl.Font = Enum.Font.GothamMedium
-	panelLbl.TextXAlignment = Enum.TextXAlignment.Left
-	panelLbl.Parent = Content
-	Btn("Set Panel Key...", function()
-		listeningFor = "Panel"
-		Notif("Press any key for Panel...")
-	end)
-	Btn("Reset Keys (P / RightControl)", function()
-		S.AutoKeyName = "P"
-		S.PanelKeyName = "RightControl"
-		listeningFor = nil
-		Notif("Keys reset")
-		if CurrentBuild then CurrentBuild() end
-	end)
+	Btn("Re-detect Lanes", function() ForceLaneScan() end)
 	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
 end
 
@@ -1438,9 +1555,11 @@ local function BuildConfig()
 		pad.PaddingLeft = UDim.new(0, 14)
 		pad.Parent = ConfigNameBox
 	end
+
 	Btn("Save Config", function() Save(ConfigNameBox.Text) RefreshList() end)
 	Btn("Load Config", function() Load(ConfigNameBox.Text) end)
 	Btn("Delete Config", function() Del(ConfigNameBox.Text) RefreshList() end)
+
 	Section("SAVED CONFIGS")
 	local listFrame = Instance.new("ScrollingFrame")
 	listFrame.Name = "ConfigList"
@@ -1452,9 +1571,11 @@ local function BuildConfig()
 	listFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
 	listFrame.Parent = Content
 	Instance.new("UICorner", listFrame).CornerRadius = UDim.new(0, 8)
+
 	local listLayout = Instance.new("UIListLayout")
 	listLayout.Padding = UDim.new(0, 4)
 	listLayout.Parent = listFrame
+
 	function RefreshList()
 		for _, c in ipairs(listFrame:GetChildren()) do
 			if c:IsA("TextButton") then c:Destroy() end
@@ -1500,7 +1621,7 @@ local function SetActiveTab(active)
 	end
 end
 
-local function Tab(txt, y, build, icon)
+local function Tab(txt, y, build, icon, id)
 	local b = Instance.new("TextButton")
 	b.Size = UDim2.new(1, 0, 0, 38)
 	b.Position = UDim2.new(0, 0, 0, y)
@@ -1511,6 +1632,7 @@ local function Tab(txt, y, build, icon)
 	b.BorderSizePixel = 0
 	b.Parent = Side
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+
 	local bar = Instance.new("Frame")
 	bar.Name = "Bar"
 	bar.Size = UDim2.new(0, 3, 0, 18)
@@ -1520,6 +1642,7 @@ local function Tab(txt, y, build, icon)
 	bar.Visible = false
 	bar.Parent = b
 	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
 	local ic = Instance.new("TextLabel")
 	ic.Size = UDim2.new(0, 24, 1, 0)
 	ic.Position = UDim2.new(0, 14, 0, 0)
@@ -1529,6 +1652,7 @@ local function Tab(txt, y, build, icon)
 	ic.TextSize = 15
 	ic.Font = Enum.Font.GothamBold
 	ic.Parent = b
+
 	local lb = Instance.new("TextLabel")
 	lb.Size = UDim2.new(1, -50, 1, 0)
 	lb.Position = UDim2.new(0, 46, 0, 0)
@@ -1539,32 +1663,36 @@ local function Tab(txt, y, build, icon)
 	lb.Font = Enum.Font.GothamMedium
 	lb.TextXAlignment = Enum.TextXAlignment.Left
 	lb.Parent = b
+
 	b.MouseEnter:Connect(function()
 		if not bar.Visible then Tw(b, 0.12, {BackgroundTransparency = 0.8}) end
 	end)
 	b.MouseLeave:Connect(function()
 		if not bar.Visible then Tw(b, 0.12, {BackgroundTransparency = 1}) end
 	end)
+
 	b.MouseButton1Click:Connect(function()
 		SearchBox.Text = ""
 		PageTitle.Text = txt
 		CurrentBuild = build
+		CurrentTabId = id
 		build()
 		SetActiveTab(b)
 	end)
 	return b
 end
 
-SetActiveTab(Tab("Auto Play", 46, BuildMain, "🎸"))
-Tab("Timing", 90, BuildTiming, "⏱")
-Tab("Anti Lag", 134, BuildAntiLag, "⚡")
-Tab("Debug", 178, BuildDebug, "🛠")
-Tab("Config", 222, BuildConfig, "💾")
+SetActiveTab(Tab("Auto Play", 46, BuildMain, "🎸", "main"))
+Tab("Timing", 90, BuildTiming, "⏱", "timing")
+Tab("Anti Lag", 134, BuildAntiLag, "⚡", "anti")
+Tab("Debug", 178, BuildDebug, "🛠", "debug")
+Tab("Config", 222, BuildConfig, "💾", "config")
 
+-- ========== NOTIFICATIONS ==========
 function Notif(t)
 	local n = Instance.new("Frame")
-	n.Size = UDim2.new(0, 210, 0, 34)
-	n.Position = UDim2.new(1, -225, 0, 48)
+	n.Size = UDim2.new(0, 200, 0, 34)
+	n.Position = UDim2.new(1, -215, 0, 48)
 	n.BackgroundColor3 = T.Panel
 	n.BackgroundTransparency = 0.1
 	n.BorderSizePixel = 0
@@ -1574,6 +1702,7 @@ function Notif(t)
 	nst.Color = Color3.fromRGB(255, 255, 255)
 	nst.Transparency = 0.85
 	nst.Parent = n
+
 	local l = Instance.new("TextLabel")
 	l.Size = UDim2.new(1, -10, 1, 0)
 	l.Position = UDim2.new(0, 12, 0, 0)
@@ -1584,7 +1713,8 @@ function Notif(t)
 	l.Font = Enum.Font.GothamMedium
 	l.TextXAlignment = Enum.TextXAlignment.Left
 	l.Parent = n
-	task.delay(1.5, function()
+
+	task.delay(1.4, function()
 		TweenService:Create(n, TweenInfo.new(0.25), {BackgroundTransparency = 1}):Play()
 		TweenService:Create(nst, TweenInfo.new(0.25), {Transparency = 1}):Play()
 		TweenService:Create(l, TweenInfo.new(0.25), {TextTransparency = 1}):Play()
@@ -1593,6 +1723,7 @@ function Notif(t)
 	end)
 end
 
+-- ========== CONFIG (Save / Load / Delete) ==========
 local function CleanName(n)
 	n = tostring(n or "")
 	n = (n:gsub("[^%w_%- ]", ""))
@@ -1656,7 +1787,7 @@ function Load(name)
 		end
 	end
 	ApplyAntiLag()
-	if CurrentBuild and CurrentBuild ~= BuildConfig then CurrentBuild() end
+	if CurrentBuild and CurrentTabId ~= "config" then CurrentBuild() end
 	Notif("Loaded: " .. name)
 end
 
@@ -1666,27 +1797,12 @@ function Del(name)
 	Notif(ok and ("Deleted: " .. name) or "Gagal delete")
 end
 
-UIS.InputBegan:Connect(function(i, gpe)
-	if gpe then return end
-	if i.UserInputType ~= Enum.UserInputType.Keyboard then return end
-	if listeningFor then
-		local name = i.KeyCode.Name
-		if listeningFor == "Auto" then
-			S.AutoKeyName = name
-			Notif("Auto key → " .. name)
-		elseif listeningFor == "Panel" then
-			S.PanelKeyName = name
-			Notif("Panel key → " .. name)
-		end
-		listeningFor = nil
-		if CurrentBuild then CurrentBuild() end
-		return
-	end
-	local autoKey = KeyFromName(S.AutoKeyName)
-	local panelKey = KeyFromName(S.PanelKeyName)
-	if i.KeyCode == autoKey then
+-- ========== HOTKEYS ==========
+UIS.InputBegan:Connect(function(i, p)
+	if p then return end
+	if i.KeyCode == Enum.KeyCode.P then
 		ToggleAuto()
-	elseif i.KeyCode == panelKey then
+	elseif i.KeyCode == Enum.KeyCode.RightControl then
 		S.Panel = not S.Panel
 		Main.Visible = S.Panel
 	end
@@ -1694,4 +1810,4 @@ end)
 
 CurrentBuild = BuildMain
 BuildMain()
-Notif("BZX V3.2 — strict note filter")
+Notif("BZX Rhythm loaded - P = Auto")
