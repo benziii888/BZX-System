@@ -1,6 +1,7 @@
---[[ BZX HUB - Rhythm System V3  (v2: strict note detection, auto 5/6 lane)
+--[[ BZX HUB - Rhythm System V3  (v3)
 	P            = toggle Auto Play ON/OFF
 	RightControl = show / hide panel   (RightShift dipakai game untuk Free Play)
+	Lane dideteksi SEKALI lalu dikunci (maks 6 lane).
 ]]
 
 local Players = game:GetService("Players")
@@ -23,8 +24,9 @@ local S = {
 	PerfPct = 70, GreatPct = 25,
 	Holds = true,
 	AutoBoost = true,
+	Boost3D = false,
 	-- timing
-	LeadMs = 0, LineOffset = 0, Humanize = 4,
+	LeadMs = 0, FrameComp = 0.5, LineOffset = 0, Humanize = 0,
 	GreatMs = 45, GoodMs = 80, TapMs = 45,
 	-- note filter
 	MinW = 9, MinTravelPct = 15,
@@ -40,6 +42,7 @@ local S = {
 }
 
 local JUDGE_NAMES = {"Perfect", "Great", "Good", "Random"}
+local MAX_LANES = 6
 
 local ConfigFolder = "BZX_Rhythm_Configs"
 local ConfigNameBox
@@ -50,6 +53,7 @@ local AutoSet
 pcall(function()
 	if CoreGui:FindFirstChild("RS3_Hub") then CoreGui.RS3_Hub:Destroy() end
 end)
+pcall(function() RS:UnbindFromRenderStep("BZXRhythm") end)
 
 -- ========== THEME ==========
 local T = {
@@ -623,7 +627,7 @@ local PUNCT = {
 }
 local DIGITS = {"Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"}
 
--- named keys (used for 6th lane / pedal labels like SPACE, SHIFT ...)
+-- named keys (used for a pedal lane labelled SPACE, SHIFT ...)
 local KEYNAMES = {
 	space = Enum.KeyCode.Space, spacebar = Enum.KeyCode.Space,
 	shift = Enum.KeyCode.LeftShift, lshift = Enum.KeyCode.LeftShift, leftshift = Enum.KeyCode.LeftShift,
@@ -660,7 +664,6 @@ local function KeyUp(k)   pcall(function() VIM:SendKeyEvent(false, k, false, gam
 -- ========== ENGINE STATE ==========
 local Lanes = {}
 local LaneTol = 40
-local LaneSigCur = ""
 local Rec, Active, Pool = {}, {}, {}
 local PoolPtr = 1
 local frameN = 0
@@ -670,7 +673,7 @@ local VSamp, WSamp = {}, {}
 local NoteV, NoteW = nil, nil
 local HoldList = {}
 local recsHooked = false
-local laneMiss = 0
+local scanning = false
 
 local function GuiOffset(el)
 	local g = el:FindFirstAncestorWhichIsA("ScreenGui")
@@ -722,46 +725,121 @@ local function Fit(ts, ys, n)
 	return slope, math.sqrt(rss / n), tm, ym
 end
 
-local function PressLane(lane, dur)
-	if lane.down then KeyUp(lane.key) end
+-- ----- lane key control -----
+-- A tap is released by the frame loop (no timers) and a new press on a lane
+-- that is still down is delayed to the next frame, so the game always sees a
+-- separate release + press even for notes that are almost touching.
+local function PressNow(lane, holdSecs)
 	lane.token = lane.token + 1
-	local tk = lane.token
 	lane.down = true
 	lane.lastPress = os.clock()
+	lane.releaseAt = holdSecs and (lane.lastPress + holdSecs) or nil
 	KeyDown(lane.key)
-	if dur then
-		task.delay(dur, function()
-			if lane.token == tk and lane.down then
-				lane.down = false
-				KeyUp(lane.key)
-			end
-		end)
-	end
-	return tk
 end
 
-local function ReleaseLane(lane, tk)
-	if lane.down and (not tk or lane.token == tk) then
+local function RequestPress(lane, holdSecs)
+	if lane.down then
 		lane.down = false
+		lane.releaseAt = nil
+		KeyUp(lane.key)
+		lane.pend = {hold = holdSecs}
+	else
+		PressNow(lane, holdSecs)
+	end
+end
+
+local function ReleaseLane(lane)
+	if lane.down then
+		lane.down = false
+		lane.releaseAt = nil
 		KeyUp(lane.key)
 	end
 end
 
 function ReleaseAll()
 	for _, ln in ipairs(Lanes) do
-		if ln.down then
-			ln.down = false
-			KeyUp(ln.key)
-		end
+		ln.pend = nil
+		ReleaseLane(ln)
 	end
 	HoldList = {}
 end
 
--- ========== AUTO LANE DETECTION (5 / 6 / any count) ==========
--- Lanes come from the key labels on screen: text labels whose text is a key
--- (X C N M , ... or SPACE/SHIFT for a pedal lane) sitting in one horizontal
--- row. Re-scanned in the background, so switching 4-key / 5-key / 6-key
--- (e.g. drums with double pedal) is picked up automatically.
+-- ========== LANE DETECTION (once, then locked, max 6) ==========
+local function Anc(o, L)
+	local c = o
+	for _ = 1, L do c = c and c.Parent end
+	return c
+end
+
+-- keep only evenly spaced labels, never more than MAX_LANES
+local function BuildLaneSet(group)
+	if #group < 3 then return nil end
+
+	local gaps = {}
+	for i = 2, #group do gaps[#gaps + 1] = group[i].x - group[i - 1].x end
+	local sorted = table.clone(gaps)
+	table.sort(sorted)
+	local sm = sorted[math.ceil(#sorted / 2)]
+
+	local runs, cur = {}, {group[1]}
+	for i = 2, #group do
+		local g = gaps[i - 1]
+		if g >= sm * 0.7 and g <= sm * 1.3 then
+			cur[#cur + 1] = group[i]
+		else
+			runs[#runs + 1] = cur
+			cur = {group[i]}
+		end
+	end
+	runs[#runs + 1] = cur
+
+	local vpx = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1366) / 2
+	local function center(r) return (r[1].x + r[#r].x) / 2 end
+
+	local best
+	for _, r in ipairs(runs) do
+		if not best or #r > #best or (#r == #best and math.abs(center(r) - vpx) < math.abs(center(best) - vpx)) then
+			best = r
+		end
+	end
+	if not best or #best < 3 then return nil end
+
+	if #best > MAX_LANES then
+		-- keep the labels that share the same nearby container
+		for L = 1, 3 do
+			local counts, bestA, bestN = {}, nil, 0
+			for _, g in ipairs(best) do
+				local a = Anc(g.ch, L)
+				if a then
+					counts[a] = (counts[a] or 0) + 1
+					if counts[a] > bestN then bestN, bestA = counts[a], a end
+				end
+			end
+			if bestN >= 3 and bestN <= MAX_LANES then
+				local sub = {}
+				for _, g in ipairs(best) do
+					if Anc(g.ch, L) == bestA then sub[#sub + 1] = g end
+				end
+				best = sub
+				break
+			end
+		end
+	end
+
+	if #best > MAX_LANES then
+		-- still too many: take the 6 lanes closest to the screen centre
+		local bw, bd = 1, math.huge
+		for s = 1, #best - (MAX_LANES - 1) do
+			local d = math.abs((best[s].x + best[s + MAX_LANES - 1].x) / 2 - vpx)
+			if d < bd then bd, bw = d, s end
+		end
+		local sub = {}
+		for k = bw, bw + MAX_LANES - 1 do sub[#sub + 1] = best[k] end
+		best = sub
+	end
+	return best
+end
+
 local function ScanLanes()
 	local pg = LP:FindFirstChild("PlayerGui")
 	if not pg then return nil end
@@ -785,7 +863,7 @@ local function ScanLanes()
 
 	table.sort(found, function(a, b) return a.y < b.y end)
 
-	local best
+	local bestRow
 	local i = 1
 	while i <= #found do
 		local group = {found[i]}
@@ -800,22 +878,15 @@ local function ScanLanes()
 			local last = dedup[#dedup]
 			if not last or math.abs(g.x - last.x) >= 20 then dedup[#dedup + 1] = g end
 		end
-		if #dedup >= 3 and #dedup <= 9 then
-			if not best or #dedup > #best or (#dedup == #best and dedup[1].y > best[1].y) then
-				best = dedup
+		if #dedup >= 3 and #dedup <= 12 then
+			if not bestRow or #dedup > #bestRow or (#dedup == #bestRow and dedup[1].y > bestRow[1].y) then
+				bestRow = dedup
 			end
 		end
 		i = j
 	end
-	return best
-end
-
-local function LaneSig(list)
-	local parts = {}
-	for _, l in ipairs(list) do
-		parts[#parts + 1] = l.key.Name .. ":" .. math.floor(l.x / 4)
-	end
-	return table.concat(parts, "|")
+	if not bestRow then return nil end
+	return BuildLaneSet(bestRow)
 end
 
 local function ResetRec(r)
@@ -828,7 +899,12 @@ local function ApplyLanes(list, verbose)
 	ReleaseAll()
 	Lanes = {}
 	for _, g in ipairs(list) do
-		Lanes[#Lanes + 1] = {ch = g.ch, key = g.key, off = g.off, x = g.x, y = g.y, token = 0, down = false, lastPress = 0}
+		if #Lanes < MAX_LANES then
+			Lanes[#Lanes + 1] = {
+				ch = g.ch, key = g.key, off = g.off, x = g.x, y = g.y,
+				token = 0, down = false, lastPress = 0,
+			}
+		end
 	end
 	if #Lanes >= 2 then
 		local diffs = {}
@@ -836,37 +912,41 @@ local function ApplyLanes(list, verbose)
 		table.sort(diffs)
 		LaneTol = math.max(diffs[math.ceil(#diffs / 2)] * 0.55, 12)
 	end
-	LaneSigCur = LaneSig(list)
 	VSamp, WSamp, NoteV, NoteW = {}, {}, nil, nil
 	for _, r in pairs(Rec) do ResetRec(r) end
-	if verbose then Notif(#Lanes .. " lane terdeteksi") end
+	if verbose then Notif(#Lanes .. " lane terkunci") end
 end
 
-function ForceLaneScan()
+function ForceLaneScan(manual)
+	if scanning then return end
+	scanning = true
 	task.spawn(function()
 		local ok, res = pcall(ScanLanes)
+		scanning = false
 		if ok and res then
 			ApplyLanes(res, true)
-		else
+		elseif manual then
 			Notif("Lane tidak ketemu")
 		end
 	end)
 end
 
+-- While no lanes are known the scan retries every second. Once found the lanes
+-- are LOCKED. They are only looked up again if the game destroys the key labels
+-- (new song / UI rebuilt) or when you press "Re-detect Lanes".
 task.spawn(function()
 	while true do
-		task.wait(1.5)
+		task.wait(1)
 		if S.Auto then
-			local ok, res = pcall(ScanLanes)
-			if ok and res then
-				laneMiss = 0
-				if LaneSig(res) ~= LaneSigCur then ApplyLanes(res, true) end
-			elseif ok then
-				laneMiss = laneMiss + 1
-				if laneMiss >= 3 and #Lanes > 0 then
-					ReleaseAll()
-					Lanes = {}
-					LaneSigCur = ""
+			if #Lanes == 0 then
+				ForceLaneScan(false)
+			else
+				for _, ln in ipairs(Lanes) do
+					if not ln.ch.Parent then
+						ReleaseAll()
+						Lanes = {}
+						break
+					end
 				end
 			end
 		end
@@ -895,7 +975,6 @@ local function TrackEl(o)
 		local r = NewRec(o)
 		Rec[o] = r
 		Pool[#Pool + 1] = o
-		-- brand new elements are watched every frame for a short while
 		r.fresh = os.clock() + 1.2
 		Active[o] = r
 	end
@@ -936,7 +1015,7 @@ local function PickOffsetMs()
 	return math.random() < 0.5 and -mag or mag
 end
 
--- find a sustain tail that belongs to the note head that is about to be hit
+-- sustain tail that belongs to the note head that is about to be hit
 local function FindTail(lane, head)
 	for el2, r2 in pairs(Active) do
 		if r2.kind == "tail" and r2.lane == lane and r2.vy >= 60 and r2.top then
@@ -947,6 +1026,26 @@ local function FindTail(lane, head)
 		end
 	end
 	return nil
+end
+
+-- time (s) until the next note in the same lane (for tight notes)
+local function NextGap(lane, rec, v)
+	local best
+	local minD = (NoteW or 30) * 0.35
+	for _, r2 in pairs(Active) do
+		if r2 ~= rec and r2.kind == "note" and r2.qual and not r2.child and r2.lane == lane and r2.yfit then
+			local d = rec.yfit - r2.yfit
+			if d > minD and (not best or d < best) then best = d end
+		end
+	end
+	return best and best / v or nil
+end
+
+-- same physical note seen through a second element (ring + glow ...)
+local function IsDuplicate(lane, rec, now)
+	if not lane.lastNoteT or now - lane.lastNoteT > 0.3 then return false end
+	local pred = lane.lastNoteY + lane.lastV * (now - lane.lastNoteT)
+	return math.abs(rec.yfit - pred) < (NoteW or 30) * 0.35
 end
 
 -- ========== DEBUG OVERLAY ==========
@@ -972,8 +1071,10 @@ local function HideOverlayFrom(i)
 end
 
 -- ========== MAIN ENGINE ==========
-RS.RenderStepped:Connect(function(dt)
-	avgDt = avgDt + (math.clamp(dt, 0.001, 0.2) - avgDt) * 0.1
+-- Bound after every other render-step callback, so note positions are read
+-- AFTER the game has moved them this frame.
+RS:BindToRenderStep("BZXRhythm", Enum.RenderPriority.Last.Value + 1, function(dt)
+	avgDt = avgDt + (math.clamp(dt, 0.001, 0.2) - avgDt) * 0.2
 
 	if not S.Auto or #Lanes == 0 then
 		if #OV > 0 then HideOverlayFrom(1) end
@@ -982,12 +1083,13 @@ RS.RenderStepped:Connect(function(dt)
 
 	frameN = frameN + 1
 	local now = os.clock()
-	local halfFrame = avgDt * 500
+	local comp = avgDt * 1000 * S.FrameComp      -- ms
 	local lead = S.LeadMs
 	local minW = S.MinW
 	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1366, 768)
 	local minTravel = vp.Y * S.MinTravelPct / 100
 
+	-- lanes: live position + key state machine
 	for _, ln in ipairs(Lanes) do
 		local ch = ln.ch
 		if ch.Parent then
@@ -996,17 +1098,25 @@ RS.RenderStepped:Connect(function(dt)
 			ln.y = p.Y + ln.off + s.Y * 0.5
 		end
 		ln.holdBusy = false
+		if ln.pend then
+			local pd = ln.pend
+			ln.pend = nil
+			PressNow(ln, pd.hold)
+		elseif ln.down and ln.releaseAt and now >= ln.releaseAt then
+			ln.down = false
+			ln.releaseAt = nil
+			KeyUp(ln.key)
+		end
 	end
 	for _, h in ipairs(HoldList) do h.lane.holdBusy = true end
 
 	-- 1) rotating scan of every GUI element: pick up the ones aligned with a lane
-	local poolN = #Pool
-	if poolN > 0 then
+	if #Pool > 0 then
 		for _ = 1, 150 do
 			if PoolPtr > #Pool then PoolPtr = 1 end
 			local el = Pool[PoolPtr]
-			local rec = el and Rec[el]
 			if not el then break end
+			local rec = Rec[el]
 			if not rec or not el.Parent then
 				Pool[PoolPtr] = Pool[#Pool]
 				Pool[#Pool] = nil
@@ -1149,20 +1259,28 @@ RS.RenderStepped:Connect(function(dt)
 
 					if rec.armed and not rec.pressed then
 						local ttlMs = ttl * 1000
-						if ttlMs < -(math.abs(rec.offMs) + 2 * halfFrame + 40) then
+						if ttlMs < -(math.abs(rec.offMs) + 2 * math.max(comp, avgDt * 500) + 40) then
 							rec.done = true -- too late, never press after the note passed
-						elseif ttlMs <= lead - rec.offMs + halfFrame then
-							rec.pressed = true
-							if (now - lane.lastPress) >= 0.045 and not lane.holdBusy and IsShown(el) then
+						elseif ttlMs <= lead - rec.offMs + comp then
+							if lane.holdBusy or IsDuplicate(lane, rec, now) then
+								rec.pressed = true
+							elseif not IsShown(el) then
+								rec.done = true
+							else
+								rec.pressed = true
 								Stats.hits = Stats.hits + 1
 								local tail = S.Holds and FindTail(lane, rec) or nil
 								if tail then
-									local tk = PressLane(lane, nil)
-									HoldList[#HoldList + 1] = {lane = lane, tk = tk, tail = tail, t0 = now, vy = vyUsed}
+									RequestPress(lane, nil)
+									HoldList[#HoldList + 1] = {lane = lane, tail = tail, t0 = now, vy = vyUsed}
 									lane.holdBusy = true
 								else
-									PressLane(lane, S.TapMs / 1000)
+									local hold = S.TapMs / 1000
+									local gap = NextGap(lane, rec, vyUsed)
+									if gap then hold = math.max(avgDt * 1.05, math.min(hold, gap * 0.5)) end
+									RequestPress(lane, hold)
 								end
+								lane.lastNoteY, lane.lastNoteT, lane.lastV = rec.yfit, now, vyUsed
 							end
 						end
 					end
@@ -1193,10 +1311,10 @@ RS.RenderStepped:Connect(function(dt)
 			local vy = (tr.vy >= 60) and tr.vy or hd.vy
 			local lineY = hd.lane.y + S.LineOffset
 			local ttl = (lineY - tr.top) / vy
-			if ttl * 1000 <= lead - 10 + halfFrame then release = true end
+			if ttl * 1000 <= lead - 10 + comp then release = true end
 		end
 		if release then
-			ReleaseLane(hd.lane, hd.tk)
+			ReleaseLane(hd.lane)
 			table.remove(HoldList, i)
 		end
 	end
@@ -1229,7 +1347,7 @@ function ToggleAuto(v)
 	S.Auto = v
 	if v then
 		HookRecs()
-		ForceLaneScan()
+		if #Lanes == 0 then ForceLaneScan(true) end
 		if S.AutoBoost then BoostAll(true) end
 	else
 		ReleaseAll()
@@ -1240,7 +1358,7 @@ end
 
 function ScanUI()
 	print("========== BZX SCAN ==========")
-	print("Lanes:", #Lanes, "| LaneTol:", math.floor(LaneTol), "| scroll speed:", NoteV and math.floor(NoteV) or "?", "| note width:", NoteW and math.floor(NoteW) or "?")
+	print("Lanes (terkunci):", #Lanes, "| LaneTol:", math.floor(LaneTol), "| scroll speed:", NoteV and math.floor(NoteV) or "?", "| note width:", NoteW and math.floor(NoteW) or "?")
 	for i, ln in ipairs(Lanes) do
 		print(i, ln.key.Name, "x", math.floor(ln.x), "y", math.floor(ln.y), ln.ch:GetFullName())
 	end
@@ -1403,6 +1521,7 @@ function BoostAll(silent)
 	S.NoPost, S.NoShadows, S.LowQuality = true, true, true
 	S.NoParticles, S.NoDecals, S.HideOthers = true, true, true
 	S.FPSUnlock = true
+	if S.Boost3D then S.No3D = true end
 	ApplyAntiLag()
 	if CurrentTabId == "anti" and CurrentBuild then CurrentBuild() end
 	if not silent then Notif("Boost FPS ON") end
@@ -1455,6 +1574,7 @@ local function BuildMain()
 	Choice("Judgement", JUDGE_NAMES, S.Judge, function(i) S.Judge = i end)
 	Toggle("Hold Notes", S.Holds, function(v) S.Holds = v end)
 	Toggle("Auto Boost FPS saat ON", S.AutoBoost, function(v) S.AutoBoost = v end)
+	Toggle("Boost: matikan 3D render (FPS max)", S.Boost3D, function(v) S.Boost3D = v end)
 
 	Section("RANDOM MODE")
 	Slider("Perfect %", 0, 100, S.PerfPct, function(v)
@@ -1465,8 +1585,8 @@ local function BuildMain()
 		S.GreatPct = math.min(v, 100 - S.PerfPct)
 	end)
 
-	Section("LANES (otomatis 4/5/6 lane)")
-	Btn("Re-detect Lanes", function() ForceLaneScan() end)
+	Section("LANES (deteksi sekali, terkunci, maks 6)")
+	Btn("Re-detect Lanes (manual)", function() ForceLaneScan(true) end)
 	Btn("Release All Keys", function() ReleaseAll() Notif("Keys released") end)
 
 	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
@@ -1475,6 +1595,7 @@ end
 local function BuildTiming()
 	Clear()
 	Section("CALIBRATION")
+	Slider("Frame Compensation (frame)", 0, 2.5, S.FrameComp, function(v) S.FrameComp = v end, true)
 	Slider("Lead (ms)  + = lebih awal", -100, 100, S.LeadMs, function(v) S.LeadMs = v end)
 	Slider("Hit Line Offset (px)", -80, 80, S.LineOffset, function(v) S.LineOffset = v end)
 
@@ -1527,7 +1648,7 @@ local function BuildDebug()
 	Section("DEBUG")
 	Toggle("Overlay (garis lane + kotak note)", S.Overlay, function(v) S.Overlay = v end)
 	Btn("Scan UI (print ke console)", function() ScanUI() end)
-	Btn("Re-detect Lanes", function() ForceLaneScan() end)
+	Btn("Re-detect Lanes (manual)", function() ForceLaneScan(true) end)
 	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
 end
 
