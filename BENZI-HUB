@@ -729,6 +729,7 @@ local HoldList = {}
 local hookedPg = nil
 local InPool = {}
 local lastNoteSeen = nil
+local RebuildTracking, HookRecs -- defined further down
 local scanning = false
 
 local function GuiOffset(el)
@@ -1102,7 +1103,7 @@ local function TrackEl(o)
 	end
 end
 
-local function RebuildTracking()
+function RebuildTracking()
 	local pg = LP:FindFirstChild("PlayerGui")
 	if not pg then return end
 	Rec, Active, Pool, InPool = {}, {}, {}, {}
@@ -1110,7 +1111,7 @@ local function RebuildTracking()
 	for _, o in ipairs(pg:GetDescendants()) do AddToPool(o) end
 end
 
-local function HookRecs()
+function HookRecs()
 	local pg = LP:FindFirstChild("PlayerGui")
 	if not pg or pg == hookedPg then return end
 	hookedPg = pg
