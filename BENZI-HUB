@@ -1,7 +1,8 @@
---[[ BZX HUB - Rhythm System V3  (v3)
+--[[ BZX HUB - Rhythm System V3  (v4)
 	P            = toggle Auto Play ON/OFF
 	RightControl = show / hide panel   (RightShift dipakai game untuk Free Play)
-	Lane dideteksi SEKALI lalu dikunci (maks 6 lane).
+	Lane terkunci; ikut berubah hanya kalau layout tombol memang berubah (maks 6).
+	Tetap jalan saat menu Esc terbuka (butuh getconnections di executor).
 ]]
 
 local Players = game:GetService("Players")
@@ -24,6 +25,7 @@ local S = {
 	PerfPct = 70, GreatPct = 25,
 	Holds = true,
 	AutoBoost = true,
+	AutoRedetect = true,
 	Boost3D = false,
 	-- timing
 	LeadMs = 0, FrameComp = 0.5, LineOffset = 0, Humanize = 0,
@@ -625,7 +627,6 @@ local PUNCT = {
 	["]"] = Enum.KeyCode.RightBracket, ["-"] = Enum.KeyCode.Minus, ["="] = Enum.KeyCode.Equals,
 	["`"] = Enum.KeyCode.Backquote, ["\\"] = Enum.KeyCode.BackSlash,
 }
-local DIGITS = {"Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"}
 
 -- named keys (used for a pedal lane labelled SPACE, SHIFT ...)
 local KEYNAMES = {
@@ -645,7 +646,6 @@ local function CharToKey(ch)
 	if PUNCT[ch] then return PUNCT[ch] end
 	local u = ch:upper()
 	if u:match("^%u$") then return Enum.KeyCode[u] end
-	if u:match("^%d$") then return Enum.KeyCode[DIGITS[tonumber(u) + 1]] end
 	return nil
 end
 
@@ -658,8 +658,62 @@ local function TextToKey(txt)
 	return nil
 end
 
-local function KeyDown(k) pcall(function() VIM:SendKeyEvent(true, k, false, game) end) end
-local function KeyUp(k)   pcall(function() VIM:SendKeyEvent(false, k, false, game) end) end
+-- While the Esc menu or the chat box is open, simulated keys never reach the
+-- game (and in the Esc menu they could trigger Reset / Leave). In that case the
+-- game's own input handlers are called directly instead.
+local Input = {via = {}, warned = false, getconns = getconnections or get_signal_cons}
+
+function Input.Blocked()
+	local ok, open = pcall(function() return GuiService.MenuIsOpen end)
+	return (ok and open) or UIS:GetFocusedTextBox() ~= nil
+end
+
+function Input.Direct(k, down)
+	if not Input.getconns then return false end
+	local fake = {
+		KeyCode = k,
+		UserInputType = Enum.UserInputType.Keyboard,
+		UserInputState = down and Enum.UserInputState.Begin or Enum.UserInputState.End,
+		Position = Vector3.zero,
+		Delta = Vector3.zero,
+		IsModifierKeyDown = function() return false end,
+	}
+	local signal = down and UIS.InputBegan or UIS.InputEnded
+	local fired = 0
+	pcall(function()
+		for _, c in ipairs(Input.getconns(signal)) do
+			local fn = c.Function
+			if fn then
+				fired = fired + 1
+				task.spawn(fn, fake, false)
+			end
+		end
+	end)
+	return fired > 0
+end
+
+local function KeyDown(k)
+	if Input.Blocked() then
+		if Input.Direct(k, true) then
+			Input.via[k] = "direct"
+		elseif not Input.warned then
+			Input.warned = true
+			Notif("Executor tak bisa input di menu")
+		end
+		return
+	end
+	Input.via[k] = "vim"
+	pcall(function() VIM:SendKeyEvent(true, k, false, game) end)
+end
+
+local function KeyUp(k)
+	local via = Input.via[k]
+	Input.via[k] = nil
+	if via == "direct" or Input.Blocked() then Input.Direct(k, false) end
+	if via ~= "direct" then
+		pcall(function() VIM:SendKeyEvent(false, k, false, game) end)
+	end
+end
 
 -- ========== ENGINE STATE ==========
 local Lanes = {}
@@ -672,7 +726,9 @@ local Stats = {hits = 0}
 local VSamp, WSamp = {}, {}
 local NoteV, NoteW = nil, nil
 local HoldList = {}
-local recsHooked = false
+local hookedPg = nil
+local InPool = {}
+local lastNoteSeen = nil
 local scanning = false
 
 local function GuiOffset(el)
@@ -878,7 +934,16 @@ local function ScanLanes()
 			local last = dedup[#dedup]
 			if not last or math.abs(g.x - last.x) >= 20 then dedup[#dedup + 1] = g end
 		end
-		if #dedup >= 3 and #dedup <= 12 then
+		-- a real lane row: all keys different, lower part of screen, centred
+		local unique, seen = true, {}
+		for _, g in ipairs(dedup) do
+			if seen[g.key] then unique = false break end
+			seen[g.key] = true
+		end
+		local vps = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1366, 768)
+		local mid = #dedup > 0 and (dedup[1].x + dedup[#dedup].x) / 2 or 0
+		local placed = dedup[1].y > vps.Y * 0.5 and math.abs(mid - vps.X / 2) < vps.X * 0.25
+		if unique and placed and #dedup >= 3 and #dedup <= 12 then
 			if not bestRow or #dedup > #bestRow or (#dedup == #bestRow and dedup[1].y > bestRow[1].y) then
 				bestRow = dedup
 			end
@@ -895,6 +960,15 @@ local function ResetRec(r)
 	r.qual, r.vy, r.idle, r.slow = false, 0, 0, false
 end
 
+local function RecalcTol()
+	if #Lanes >= 2 then
+		local diffs = {}
+		for k = 2, #Lanes do diffs[#diffs + 1] = Lanes[k].x - Lanes[k - 1].x end
+		table.sort(diffs)
+		LaneTol = math.max(diffs[math.ceil(#diffs / 2)] * 0.55, 12)
+	end
+end
+
 local function ApplyLanes(list, verbose)
 	ReleaseAll()
 	Lanes = {}
@@ -906,21 +980,41 @@ local function ApplyLanes(list, verbose)
 			}
 		end
 	end
-	if #Lanes >= 2 then
-		local diffs = {}
-		for k = 2, #Lanes do diffs[#diffs + 1] = Lanes[k].x - Lanes[k - 1].x end
-		table.sort(diffs)
-		LaneTol = math.max(diffs[math.ceil(#diffs / 2)] * 0.55, 12)
-	end
+	RecalcTol()
 	VSamp, WSamp, NoteV, NoteW = {}, {}, nil, nil
 	for _, r in pairs(Rec) do ResetRec(r) end
 	if verbose then Notif(#Lanes .. " lane terkunci") end
+end
+
+-- same keys as before, but the game rebuilt the UI: point at the new labels
+local function Rebind(list)
+	for i, g in ipairs(list) do
+		local ln = Lanes[i]
+		if ln then ln.ch, ln.off, ln.x, ln.y = g.ch, g.off, g.x, g.y end
+	end
+	RecalcTol()
+end
+
+local function KeySig(list)
+	local parts = {}
+	for _, l in ipairs(list) do parts[#parts + 1] = l.key.Name end
+	return table.concat(parts, " ")
+end
+
+local function LanesAlive()
+	local pg = LP:FindFirstChild("PlayerGui")
+	if not pg or #Lanes == 0 then return false end
+	for _, ln in ipairs(Lanes) do
+		if not ln.ch:IsDescendantOf(pg) or not IsShown(ln.ch) then return false end
+	end
+	return true
 end
 
 function ForceLaneScan(manual)
 	if scanning then return end
 	scanning = true
 	task.spawn(function()
+		if manual and hookedPg then pcall(RebuildTracking) end
 		local ok, res = pcall(ScanLanes)
 		scanning = false
 		if ok and res then
@@ -931,21 +1025,39 @@ function ForceLaneScan(manual)
 	end)
 end
 
--- While no lanes are known the scan retries every second. Once found the lanes
--- are LOCKED. They are only looked up again if the game destroys the key labels
--- (new song / UI rebuilt) or when you press "Re-detect Lanes".
+-- Lane watcher. The layout stays locked. It changes only when a DIFFERENT set of
+-- keys is on screen (e.g. 5 -> 6 lane), confirmed by two scans in a row, or right
+-- away if the old labels are gone. Same keys on a rebuilt UI are just re-bound,
+-- so it keeps working song after song.
 task.spawn(function()
+	local candSig, candCount, tickN = nil, 0, 0
 	while true do
 		task.wait(1)
-		if S.Auto then
-			if #Lanes == 0 then
-				ForceLaneScan(false)
-			else
-				for _, ln in ipairs(Lanes) do
-					if not ln.ch.Parent then
-						ReleaseAll()
-						Lanes = {}
-						break
+		tickN = tickN + 1
+		if S.Auto and not scanning then
+			HookRecs()
+			local alive = LanesAlive()
+			if not alive or (S.AutoRedetect and tickN % 2 == 0) then
+				scanning = true
+				local ok, res = pcall(ScanLanes)
+				scanning = false
+				if ok and res then
+					local sig = KeySig(res)
+					if #Lanes == 0 then
+						ApplyLanes(res, true)
+					elseif sig == KeySig(Lanes) then
+						candSig, candCount = nil, 0
+						Rebind(res)
+					elseif S.AutoRedetect or not alive then
+						if sig == candSig then
+							candCount = candCount + 1
+						else
+							candSig, candCount = sig, 1
+						end
+						if not alive or candCount >= 2 then
+							ApplyLanes(res, true)
+							candSig, candCount = nil, 0
+						end
 					end
 				end
 			end
@@ -970,32 +1082,44 @@ local function NewRec(el)
 	}
 end
 
+local function AddToPool(o)
+	if o:IsA("GuiObject") and not o:IsA("ScrollingFrame") and not o:IsA("TextBox") then
+		if not Rec[o] then Rec[o] = NewRec(o) end
+		if not InPool[o] then
+			InPool[o] = true
+			Pool[#Pool + 1] = o
+		end
+		return Rec[o]
+	end
+	return nil
+end
+
 local function TrackEl(o)
-	if o:IsA("GuiObject") and not o:IsA("ScrollingFrame") and not o:IsA("TextBox") and not Rec[o] then
-		local r = NewRec(o)
-		Rec[o] = r
-		Pool[#Pool + 1] = o
+	local r = AddToPool(o)
+	if r then
 		r.fresh = os.clock() + 1.2
 		Active[o] = r
 	end
 end
 
-local function HookRecs()
-	if recsHooked then return end
+local function RebuildTracking()
 	local pg = LP:FindFirstChild("PlayerGui")
 	if not pg then return end
-	recsHooked = true
+	Rec, Active, Pool, InPool = {}, {}, {}, {}
+	PoolPtr = 1
+	for _, o in ipairs(pg:GetDescendants()) do AddToPool(o) end
+end
+
+local function HookRecs()
+	local pg = LP:FindFirstChild("PlayerGui")
+	if not pg or pg == hookedPg then return end
+	hookedPg = pg
 	pg.DescendantAdded:Connect(TrackEl)
 	pg.DescendantRemoving:Connect(function(o)
 		Rec[o] = nil
 		Active[o] = nil
 	end)
-	for _, o in ipairs(pg:GetDescendants()) do
-		if o:IsA("GuiObject") and not o:IsA("ScrollingFrame") and not o:IsA("TextBox") and not Rec[o] then
-			Rec[o] = NewRec(o)
-			Pool[#Pool + 1] = o
-		end
-	end
+	RebuildTracking()
 end
 
 -- offset (ms) relative to the perfect moment. + = late, - = early
@@ -1073,7 +1197,7 @@ end
 -- ========== MAIN ENGINE ==========
 -- Bound after every other render-step callback, so note positions are read
 -- AFTER the game has moved them this frame.
-RS:BindToRenderStep("BZXRhythm", Enum.RenderPriority.Last.Value + 1, function(dt)
+local function Engine(dt)
 	avgDt = avgDt + (math.clamp(dt, 0.001, 0.2) - avgDt) * 0.2
 
 	if not S.Auto or #Lanes == 0 then
@@ -1083,6 +1207,15 @@ RS:BindToRenderStep("BZXRhythm", Enum.RenderPriority.Last.Value + 1, function(dt
 
 	frameN = frameN + 1
 	local now = os.clock()
+
+	-- song finished / long pause: forget old speed, size and note states
+	if lastNoteSeen and now - lastNoteSeen > 5 then
+		lastNoteSeen = nil
+		ReleaseAll()
+		VSamp, WSamp, NoteV, NoteW = {}, {}, nil, nil
+		RebuildTracking()
+	end
+
 	local comp = avgDt * 1000 * S.FrameComp      -- ms
 	local lead = S.LeadMs
 	local minW = S.MinW
@@ -1112,7 +1245,7 @@ RS:BindToRenderStep("BZXRhythm", Enum.RenderPriority.Last.Value + 1, function(dt
 
 	-- 1) rotating scan of every GUI element: pick up the ones aligned with a lane
 	if #Pool > 0 then
-		for _ = 1, 150 do
+		for _ = 1, 300 do
 			if PoolPtr > #Pool then PoolPtr = 1 end
 			local el = Pool[PoolPtr]
 			if not el then break end
@@ -1120,6 +1253,7 @@ RS:BindToRenderStep("BZXRhythm", Enum.RenderPriority.Last.Value + 1, function(dt
 			if not rec or not el.Parent then
 				Pool[PoolPtr] = Pool[#Pool]
 				Pool[#Pool] = nil
+				InPool[el] = nil
 				Active[el] = nil
 				if #Pool == 0 then break end
 			else
@@ -1231,6 +1365,7 @@ RS:BindToRenderStep("BZXRhythm", Enum.RenderPriority.Last.Value + 1, function(dt
 		rec.qual = (kind == "note" and n >= 4 and rec.vy >= 60 and rec.rms <= 8 and travel >= minTravel)
 
 		if rec.qual and not rec.child then
+			lastNoteSeen = now
 			-- learn scroll speed and note size from confirmed notes
 			if not rec.counted then
 				rec.counted = true
@@ -1320,6 +1455,15 @@ RS:BindToRenderStep("BZXRhythm", Enum.RenderPriority.Last.Value + 1, function(dt
 	end
 
 	if overlay then HideOverlayFrom(ovIdx + 1) elseif #OV > 0 then HideOverlayFrom(1) end
+end
+
+local lastErr
+RS:BindToRenderStep("BZXRhythm", Enum.RenderPriority.Last.Value + 1, function(dt)
+	local ok, err = pcall(Engine, dt)
+	if not ok and err ~= lastErr then
+		lastErr = err
+		warn("[BZX] engine error:", err)
+	end
 end)
 
 local lowFps, warned = 0, false
@@ -1585,7 +1729,8 @@ local function BuildMain()
 		S.GreatPct = math.min(v, 100 - S.PerfPct)
 	end)
 
-	Section("LANES (deteksi sekali, terkunci, maks 6)")
+	Section("LANES (terkunci, maks 6)")
+	Toggle("Auto Re-detect Lane", S.AutoRedetect, function(v) S.AutoRedetect = v end)
 	Btn("Re-detect Lanes (manual)", function() ForceLaneScan(true) end)
 	Btn("Release All Keys", function() ReleaseAll() Notif("Keys released") end)
 
