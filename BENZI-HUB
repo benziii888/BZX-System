@@ -61,7 +61,7 @@ local Main = New("Frame", {Size = UDim2.new(0, 620, 0, 440), Position = UDim2.ne
 Corner(Main, UDim.new(0, 14))
 New("UIStroke", {Color = T.Text, Transparency = 0.9}, Main)
 Label(Main, "BZX HUB", UDim2.new(1, -90, 0, 22), UDim2.new(0, 18, 0, 8), 15, T.Text, Enum.Font.GothamBold)
-Label(Main, "Rhythm System V3 · Chart Data", UDim2.new(1, -90, 0, 16), UDim2.new(0, 18, 0, 29), 12, T.Sub)
+Label(Main, "Rhythm System V3 · Kalibrasi Manual", UDim2.new(1, -90, 0, 16), UDim2.new(0, 18, 0, 29), 12, T.Sub)
 local Close = New("TextButton", {Text = "×", Size = UDim2.new(0, 28, 0, 28), Position = UDim2.new(1, -40, 0, 12),
 	BackgroundTransparency = 1, TextColor3 = T.Sub, TextSize = 20, Font = Enum.Font.GothamBold}, Main)
 Close.MouseButton1Click:Connect(function() Main.Visible = false end)
@@ -258,30 +258,21 @@ end
 local function FromEngine(f)
 	local ok, r = pcall(function()
 		local sc = getfenv(f).script
-		if sc and sc.Name == "RhythmEngineClient" then return true end
-		return tostring(debug.info(f, "s")):find("RhythmEngineClient", 1, true) ~= nil
+		if sc and tostring(sc.Name):lower():find("rhythm", 1, true) then return true end
+		return tostring(debug.info(f, "s")):lower():find("rhythm", 1, true) ~= nil
 	end)
 	return ok and r
 end
 
-local Session -- {startAt, duration, role, song}
+-- Waktu nol lagu ditentukan MANUAL (tekan O), bukan ditebak dari memori,
+-- karena struktur data sesi berbeda-beda tiap game/update dan sering salah tebak.
+local Clock = {t0 = nil, song = "-", role = "-"}
 
-local function CheckSession(t)
-	if type(t) ~= "table" then return false end
-	local at, roster = rawget(t, "startAt"), rawget(t, "roster")
-	if type(at) ~= "number" or type(roster) ~= "table" then return false end
-	for role, name in pairs(roster) do
-		if name == LP.Name then
-			local dur = tonumber(rawget(t, "duration")) or 600
-			if workspace:GetServerTimeNow() < at + dur and (not Session or at > Session.startAt + 0.5) then
-				Session = {startAt = at, duration = dur, role = tostring(role), song = tostring(rawget(t, "song"))}
-				return true
-			end
-		end
-	end
-	return false
+local function ClockNow()
+	return Clock.t0 and (os.clock() - Clock.t0) or nil
 end
 
+local Data = {funcs = {}, charts = {}, loose = {}, counters = {}, keymaps = {}}
 local Data = {funcs = {}, charts = {}, loose = {}, counters = {}, keymaps = {}}
 
 local function ScanGame()
@@ -295,6 +286,7 @@ local function ScanGame()
 		if IsCounter(v) then d.counters[#d.counters + 1] = v end
 		local km = KeyMap(v)
 		if km then d.keymaps[#d.keymaps + 1] = km end
+
 		if depth < 3 then
 			local n = 0
 			for _, x in next, v do
@@ -310,7 +302,6 @@ local function ScanGame()
 			if FromEngine(o) then d.funcs[#d.funcs + 1] = o end
 		elseif type(o) == "table" then
 			pcall(function()
-				CheckSession(o)
 				if IsChart(o) then d.loose[#d.loose + 1] = o end
 			end)
 		end
@@ -379,7 +370,7 @@ function Input.Up(key)
 end
 
 -- ========== SONG ==========
-local Song = {notes = nil, idx = 1, keys = nil, chartIdx = 1, charts = {}, info = "menunggu lagu"}
+local Song = {notes = nil, idx = 1, keys = nil, chartIdx = 1, charts = {}, info = "tekan O saat lagu mulai"}
 local lanesState = {}
 
 local function ReleaseAll()
@@ -406,18 +397,23 @@ local function MaxLane(c)
 	return m
 end
 
+-- Tidak lagi menebak mana chart "milik Anda" lewat data sesi (sering salah).
+-- Semua tabel chart yang ditemukan dikumpulkan, diurutkan dari yang paling
+-- banyak note, lalu Anda tinggal pencet "Ganti Chart" kalau yang kepilih
+-- bukan chart instrumen Anda.
 local function Candidates(keys)
-	local source = #Data.charts > 0 and Data.charts or Data.loose
-	local drum = Session and Session.role:lower():find("drum") ~= nil
-	local list = {}
-	for _, c in ipairs(source) do
-		local ok = pcall(function()
-			local isDrum = rawget(c[1], "ReactionType") ~= nil
-			assert(isDrum == drum)
-			assert(c[#c].Time <= Session.duration + 5)
-			if keys then assert(MaxLane(c) <= #keys) end
-		end)
-		if ok then list[#list + 1] = c end
+	local seen, list = {}, {}
+	for _, c in ipairs(Data.charts) do
+		if not seen[c] and (not keys or MaxLane(c) <= #keys) then
+			seen[c] = true
+			list[#list + 1] = c
+		end
+	end
+	for _, c in ipairs(Data.loose) do
+		if not seen[c] and (not keys or MaxLane(c) <= #keys) then
+			seen[c] = true
+			list[#list + 1] = c
+		end
 	end
 	table.sort(list, function(a, b) return #a > #b end)
 	return list
@@ -452,13 +448,16 @@ local function UseChart()
 	local c = Song.charts[Song.chartIdx]
 	if not c then Song.notes = nil return end
 	Song.notes = BuildNotes(c)
-	local t = workspace:GetServerTimeNow() - Session.startAt - S.OffsetMs / 1000
 	Song.idx = 1
-	while Song.notes[Song.idx] and Song.notes[Song.idx].at < t - 0.05 do Song.idx = Song.idx + 1 end
+	local t = ClockNow()
+	if t then
+		t = t - S.OffsetMs / 1000
+		while Song.notes[Song.idx] and Song.notes[Song.idx].at < t - 0.05 do Song.idx = Song.idx + 1 end
+	end
 end
 
-local loading, loadedFor, lastTry = false, nil, 0
-local function LoadSong(force)
+local loading, loaded, lastTry = false, false, 0
+local function LoadSong()
 	if loading then return end
 	loading = true
 	lastTry = os.clock()
@@ -466,7 +465,6 @@ local function LoadSong(force)
 		local ok, err = pcall(function()
 			Data = ScanGame()
 			Input.FindHandlers()
-			if not Session then Song.info = "sesi lagu tidak ketemu" return end
 			Song.keys = ManualKeys() or ScreenKeys()
 			Song.charts = Candidates(Song.keys)
 			if not Song.keys then
@@ -479,82 +477,14 @@ local function LoadSong(force)
 			if #Song.charts == 0 then Song.info = "chart tidak ketemu" return end
 			Song.chartIdx = 1
 			UseChart()
-			loadedFor = Session.startAt
-			Song.info = #Data.charts > 0 and "siap" or "siap (chart tebakan)"
-			Notif(Session.song .. " · " .. #Song.notes .. " note")
+			loaded = true
+			Song.info = Clock.t0 and "berjalan" or "siap, tekan O saat lagu mulai"
+			Notif(#Song.charts .. " chart, " .. #Song.notes .. " note - tekan O di hitungan 1")
 		end)
 		if not ok then warn("[BZX]", err) Song.info = "error, lihat F9" end
 		loading = false
 	end)
 end
-
--- new sessions announced by the server are picked up without scanning
-local function Listen(r)
-	if r:IsA("RemoteEvent") then
-		r.OnClientEvent:Connect(function(...)
-			for _, a in ipairs({...}) do
-				if type(a) == "table" then
-					CheckSession(a)
-					for _, b in pairs(a) do CheckSession(b) end
-				end
-			end
-		end)
-	end
-end
-for _, r in ipairs(RepS:GetDescendants()) do Listen(r) end
-RepS.DescendantAdded:Connect(Listen)
-
--- ========== PLAY ENGINE ==========
-local avgDt = 1 / 30
-
-local function Press(n, now)
-	local key = Song.keys[n.lane]
-	if not key then return end
-	local st = lanesState[n.lane] or {}
-	lanesState[n.lane] = st
-	local at = Session.startAt + n.at + S.OffsetMs / 1000
-	local hold = (S.Holds and n.d > 0.05) and n.d or 0.045
-	local releaseAt = at + hold
-	if n.nextAt then
-		-- always let go before the next note of this lane (touching notes)
-		local nextPress = Session.startAt + n.nextAt + S.OffsetMs / 1000
-		releaseAt = math.min(releaseAt, nextPress - math.max(avgDt * 1.6, 0.03))
-	end
-	releaseAt = math.max(releaseAt, now + avgDt * 0.8)
-	if st.down then
-		Input.Up(st.key)
-		st.down = false
-		st.pend = {key = key, releaseAt = releaseAt + avgDt}
-	else
-		st.key, st.down, st.releaseAt = key, true, releaseAt
-		Input.Down(key)
-	end
-end
-
-RS.Heartbeat:Connect(function(dt)
-	avgDt = avgDt + (math.clamp(dt, 0.001, 0.2) - avgDt) * 0.15
-	if not S.Auto or not Song.notes or not Session then return end
-	local now = workspace:GetServerTimeNow()
-	for _, st in pairs(lanesState) do
-		if st.pend then
-			local p = st.pend
-			st.pend = nil
-			st.key, st.down, st.releaseAt = p.key, true, p.releaseAt
-			Input.Down(p.key)
-		elseif st.down and now >= st.releaseAt then
-			st.down = false
-			Input.Up(st.key)
-		end
-	end
-	local horizon = now + avgDt * 0.5
-	while Song.idx <= #Song.notes do
-		local n = Song.notes[Song.idx]
-		local at = Session.startAt + n.at + S.OffsetMs / 1000
-		if at > horizon then break end
-		Song.idx = Song.idx + 1
-		if now - at < 0.12 then Press(n, now) end
-	end
-end)
 
 -- ========== AUTO SYNC (uses the game's judgement counters) ==========
 local SWEEP = {0, 40, -40, 80, -80, 120, -120}
@@ -571,7 +501,7 @@ local function Snapshot()
 end
 
 local function SyncStep()
-	if Sync.locked or not S.AutoSync or S.Safe or not Song.notes or os.clock() < Sync.waitUntil then return end
+	if Sync.locked or not S.AutoSync or S.Safe or not Song.notes or not Clock.t0 or os.clock() < Sync.waitUntil then return end
 	if not Sync.base then Sync.base = Snapshot() return end
 	local now = Snapshot()
 	for i, s in ipairs(now) do
@@ -594,6 +524,81 @@ local function SyncStep()
 		end
 	end
 end
+
+
+local function Calibrate()
+	Clock.t0 = os.clock()
+	Sync.locked = false
+	ResetSync()
+	if Song.notes then
+		Song.idx = 1
+		local t = -S.OffsetMs / 1000
+		while Song.notes[Song.idx] and Song.notes[Song.idx].at < t - 0.05 do Song.idx = Song.idx + 1 end
+	end
+	Song.info = "berjalan"
+	Notif("Kalibrasi: t=0 di sini")
+end
+
+-- ========== PLAY ENGINE ==========
+local avgDt = 1 / 30
+
+local function Press(n, now)
+	local key = Song.keys[n.lane]
+	if not key then return end
+	local st = lanesState[n.lane] or {}
+	lanesState[n.lane] = st
+	local at = Clock.t0 + n.at + S.OffsetMs / 1000
+	local hold = (S.Holds and n.d > 0.05) and n.d or 0.045
+	local releaseAt = at + hold
+	if n.nextAt then
+		-- always let go before the next note of this lane (touching notes)
+		local nextPress = Clock.t0 + n.nextAt + S.OffsetMs / 1000
+		releaseAt = math.min(releaseAt, nextPress - math.max(avgDt * 1.6, 0.03))
+	end
+	releaseAt = math.max(releaseAt, now + avgDt * 0.8)
+	if st.down then
+		Input.Up(st.key)
+		st.down = false
+		st.pend = {key = key, releaseAt = releaseAt + avgDt}
+	else
+		st.key, st.down, st.releaseAt = key, true, releaseAt
+		Input.Down(key)
+	end
+end
+
+RS.Heartbeat:Connect(function(dt)
+	avgDt = avgDt + (math.clamp(dt, 0.001, 0.2) - avgDt) * 0.15
+	if not S.Auto or not Song.notes or not Clock.t0 then return end
+	local now = os.clock()
+	for _, st in pairs(lanesState) do
+		if st.pend then
+			local p = st.pend
+			st.pend = nil
+			st.key, st.down, st.releaseAt = p.key, true, p.releaseAt
+			Input.Down(p.key)
+		elseif st.down and now >= st.releaseAt then
+			st.down = false
+			Input.Up(st.key)
+		end
+	end
+	local horizon = now + avgDt * 0.5
+	while Song.idx <= #Song.notes do
+		local n = Song.notes[Song.idx]
+		local at = Clock.t0 + n.at + S.OffsetMs / 1000
+		if at > horizon then break end
+		Song.idx = Song.idx + 1
+		if now - at < 0.12 then Press(n, now) end
+	end
+	if Song.idx > #Song.notes and Song.notes[#Song.notes] then
+		local lastAt = Clock.t0 + Song.notes[#Song.notes].at
+		if now - lastAt > 4 then
+			Clock.t0 = nil
+			loaded = false
+			ReleaseAll()
+			Song.info = "lagu selesai - tekan O utk lagu berikutnya"
+		end
+	end
+end)
 
 -- ========== LIGHT ANTI LAG ==========
 local saved = setmetatable({}, {__mode = "k"})
@@ -637,7 +642,7 @@ local function Export()
 		end
 		return "{#" .. n .. " " .. table.concat(parts, ", ") .. "}"
 	end
-	log("session", Session and desc(Session, 0) or "none", "serverTime", workspace:GetServerTimeNow(), "osclock", os.clock(), "tick", tick())
+	log("clock t0", tostring(Clock.t0), "osclock", os.clock(), "tick", tick())
 	log("funcs", #Data.funcs, "charts", #Data.charts, "loose", #Data.loose, "counters", #Data.counters, "keymaps", #Data.keymaps, "menuFns", #Input.menuFns)
 	for i, f in ipairs(Data.funcs) do
 		if i % 20 == 0 then task.wait() end
@@ -671,7 +676,8 @@ end
 local function ToggleAuto(v)
 	if v == nil then v = not S.Auto end
 	S.Auto = v
-	if v then LoadSong() else ReleaseAll() end
+	if v and not loaded then LoadSong() end
+	if not v then ReleaseAll() end
 	if AutoSet then AutoSet(v) end
 	Notif(v and "Auto Play: ON" or "Auto Play: OFF")
 end
@@ -705,7 +711,11 @@ end
 local function BuildData()
 	Clear()
 	Section("DATA LAGU")
-	Btn("Baca Ulang Data", function() LoadSong(true) end)
+	Section("KALIBRASI WAKTU")
+	Label(Row(40), "Tekan O (atau tombol ini) TEPAT saat lagu mulai hitungan 1.", UDim2.new(1, -24, 1, 0), UDim2.new(0, 12, 0, 0), 12, T.Sub)
+	Btn("Kalibrasi Sekarang (O)", function() Calibrate() end)
+	Section("DATA LAGU")
+	Btn("Baca Ulang Data", function() LoadSong() end)
 	Btn("Ganti Chart (kalau pencetan tidak cocok)", function()
 		if #Song.charts == 0 then return Notif("Belum ada chart") end
 		Song.chartIdx = Song.chartIdx % #Song.charts + 1
@@ -713,7 +723,7 @@ local function BuildData()
 		Notif("Chart " .. Song.chartIdx .. "/" .. #Song.charts)
 	end)
 	local box = Box(S.Keys, "Tombol manual, mis: X C N M ,  (kosong = otomatis)")
-	box.FocusLost:Connect(function() S.Keys = box.Text LoadSong(true) end)
+	box.FocusLost:Connect(function() S.Keys = box.Text LoadSong() end)
 	Btn("Export Info Engine", function() task.spawn(Export) end)
 end
 
@@ -784,20 +794,7 @@ task.spawn(function()
 	while SG.Parent do
 		task.wait(0.4)
 		if S.Auto then
-			local now = workspace:GetServerTimeNow()
-			if Session and now > Session.startAt + Session.duration then
-				Session, Song.notes = nil, nil
-				ReleaseAll()
-				Song.info = "menunggu lagu"
-			end
-			-- load once per song; retry every few seconds until it works
-			if Session and loadedFor ~= Session.startAt then
-				Song.notes = nil
-				ReleaseAll()
-				if os.clock() - lastTry > 3 then LoadSong() end
-			elseif not Session and os.clock() - lastTry > 8 then
-				LoadSong()
-			end
+			if not loaded and os.clock() - lastTry > 2.5 then LoadSong() end
 			pcall(SyncStep)
 		end
 		local keys = {}
@@ -805,8 +802,7 @@ task.spawn(function()
 		StatusLabel.Text = string.format("Auto: %s [P] | %s | offset %d ms | %d FPS",
 			S.Auto and "ON" or "OFF", Song.info, S.OffsetMs, math.floor(1 / avgDt + 0.5))
 		if StatusText then
-			StatusText.Text = string.format("Lagu: %s\nPeran: %s\nNote: %d / %d   (chart %d/%d)\nTombol: %s\nHandler menu Esc: %d",
-				Session and Session.song or "-", Session and Session.role or "-",
+			StatusText.Text = string.format("Note: %d / %d   (chart %d/%d)\nTombol: %s\nHandler menu Esc: %d\nTekan O tepat saat hitungan 1 lagu dimulai",
 				Song.notes and math.min(Song.idx - 1, #Song.notes) or 0, Song.notes and #Song.notes or 0,
 				Song.chartIdx, #Song.charts, table.concat(keys, " "), #Input.menuFns)
 		end
@@ -817,6 +813,9 @@ UIS.InputBegan:Connect(function(i, typing)
 	if typing then return end
 	if i.KeyCode == Enum.KeyCode.P then
 		ToggleAuto()
+	elseif i.KeyCode == Enum.KeyCode.O then
+		if not Song.notes then LoadSong() end
+		Calibrate()
 	elseif i.KeyCode == Enum.KeyCode.RightControl then
 		Main.Visible = not Main.Visible
 	end
