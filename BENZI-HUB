@@ -187,6 +187,12 @@ local function TextToKey(t)
 	return nil
 end
 
+local function PlainText(o)
+	local ok, ct = pcall(function() return o.ContentText end)
+	local t = (ok and ct) or o.Text or ""
+	return (t:gsub("<[^>]*>", ""))
+end
+
 local function IsShown(o)
 	while o and o:IsA("GuiObject") do
 		if not o.Visible then return false end
@@ -202,8 +208,9 @@ local function ScreenKeys()
 	local vp = workspace.CurrentCamera.ViewportSize
 	local found = {}
 	for _, o in ipairs(pg:GetDescendants()) do
-		if (o:IsA("TextLabel") or o:IsA("TextButton")) and #o.Text > 0 and #o.Text <= 10 then
-			local k = TextToKey(o.Text)
+		if o:IsA("TextLabel") or o:IsA("TextButton") then
+			local txt = PlainText(o)
+			local k = #txt > 0 and #txt <= 10 and TextToKey(txt) or nil
 			local y = o.AbsolutePosition.Y
 			if k and y > vp.Y * 0.5 and o.AbsoluteSize.X > 4 and IsShown(o) then
 				found[#found + 1] = {k = k, x = o.AbsolutePosition.X + o.AbsoluteSize.X / 2, y = y}
@@ -273,7 +280,31 @@ local function ClockNow()
 end
 
 local Data = {funcs = {}, charts = {}, loose = {}, counters = {}, keymaps = {}}
-local Data = {funcs = {}, charts = {}, loose = {}, counters = {}, keymaps = {}}
+
+-- Ground truth: the game shows "<hit> / <total> NOTES HIT" somewhere on screen.
+-- Read straight off the GUI, so it doesn't depend on guessing memory field
+-- names. Used to confirm presses are actually registering and to auto-pick
+-- the right chart.
+local hitLabel = nil
+local function ReadHits()
+	if hitLabel and hitLabel.Parent then
+		local h = PlainText(hitLabel):match("(%d+)%s*/%s*%d+%s*NOTES HIT")
+		if h then return tonumber(h) end
+	end
+	hitLabel = nil
+	local pg = LP:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+	for _, o in ipairs(pg:GetDescendants()) do
+		if o:IsA("TextLabel") then
+			local h = PlainText(o):match("(%d+)%s*/%s*%d+%s*NOTES HIT")
+			if h then
+				hitLabel = o
+				return tonumber(h)
+			end
+		end
+	end
+	return nil
+end
 
 local function ScanGame()
 	local d = {funcs = {}, charts = {}, loose = {}, counters = {}, keymaps = {}}
@@ -315,7 +346,7 @@ local function ScanGame()
 end
 
 -- ========== INPUT ==========
-local Input = {menuFns = {}, via = {}}
+local Input = {menuFns = {}}
 
 function Input.Blocked()
 	local ok, open = pcall(function() return GuiService.MenuIsOpen end)
@@ -338,11 +369,21 @@ function Input.FindHandlers()
 	end
 end
 
-function Input.Direct(key, down)
+-- Fires through every channel this executor supports, every press. VIM alone
+-- is not guaranteed to register as a real keystroke in every game (some games
+-- poll input state directly instead of listening to InputBegan/Ended), so this
+-- also fires the signal itself and calls the game's own handlers directly.
+-- Harmless to fire all of them: only one needs to actually land.
+function Input.Fire(key, down)
 	local state = down and Enum.UserInputState.Begin or Enum.UserInputState.End
 	local fake = {KeyCode = key, UserInputType = Enum.UserInputType.Keyboard, UserInputState = state,
 		Position = Vector3.zero, Delta = Vector3.zero, IsModifierKeyDown = function() return false end}
-	for _, f in ipairs(Input.menuFns) do task.spawn(pcall, f, "BZX", state, fake) end
+	if firesignal then
+		pcall(firesignal, down and UIS.InputBegan or UIS.InputEnded, fake, false)
+	end
+	for _, f in ipairs(Input.menuFns) do
+		task.spawn(pcall, f, "BZX", state, fake)
+	end
 	if getconns then
 		pcall(function()
 			for _, c in ipairs(getconns(down and UIS.InputBegan or UIS.InputEnded)) do
@@ -353,24 +394,18 @@ function Input.Direct(key, down)
 end
 
 function Input.Down(key)
-	if Input.Blocked() then
-		Input.via[key] = "direct"
-		Input.Direct(key, true)
-	else
-		Input.via[key] = "vim"
-		pcall(function() VIM:SendKeyEvent(true, key, false, game) end)
-	end
+	pcall(function() VIM:SendKeyEvent(true, key, false, game) end)
+	Input.Fire(key, true)
 end
 
 function Input.Up(key)
-	local via = Input.via[key]
-	Input.via[key] = nil
-	if via == "direct" or Input.Blocked() then Input.Direct(key, false) end
-	if via ~= "direct" then pcall(function() VIM:SendKeyEvent(false, key, false, game) end) end
+	pcall(function() VIM:SendKeyEvent(false, key, false, game) end)
+	Input.Fire(key, false)
 end
 
 -- ========== SONG ==========
-local Song = {notes = nil, idx = 1, keys = nil, chartIdx = 1, charts = {}, info = "tekan O saat lagu mulai"}
+local Song = {notes = nil, idx = 1, keys = nil, chartIdx = 1, charts = {}, info = "tekan O saat lagu mulai",
+	baseHit = nil, calibratedAt = nil, switched = 0}
 local lanesState = {}
 
 local function ReleaseAll()
@@ -415,7 +450,15 @@ local function Candidates(keys)
 			list[#list + 1] = c
 		end
 	end
-	table.sort(list, function(a, b) return #a > #b end)
+	-- an exact lane-count match ("this chart actually uses all N of my keys")
+	-- is far more likely to be the active chart than one that merely fits
+	table.sort(list, function(a, b)
+		if keys then
+			local ea, eb = MaxLane(a) == #keys, MaxLane(b) == #keys
+			if ea ~= eb then return ea end
+		end
+		return #a > #b
+	end)
 	return list
 end
 
@@ -535,8 +578,28 @@ local function Calibrate()
 		local t = -S.OffsetMs / 1000
 		while Song.notes[Song.idx] and Song.notes[Song.idx].at < t - 0.05 do Song.idx = Song.idx + 1 end
 	end
+	Song.baseHit = ReadHits()
+	Song.calibratedAt = os.clock()
+	Song.switched = 0
 	Song.info = "berjalan"
 	Notif("Kalibrasi: t=0 di sini")
+end
+
+-- If several notes have been pressed but the game's own hit counter never
+-- moves, the chosen chart is almost certainly not the active one: cycle to
+-- the next candidate automatically instead of silently missing the whole song.
+local function WatchdogStep()
+	if not Clock.t0 or not Song.notes or #Song.charts == 0 or Song.switched >= #Song.charts then return end
+	if Song.idx < 10 or os.clock() - (Song.calibratedAt or 0) < 3 then return end
+	local hit = ReadHits()
+	if not hit then return end
+	if Song.baseHit and hit > Song.baseHit then return end -- hits registering, leave it alone
+	Song.switched = Song.switched + 1
+	Song.chartIdx = Song.chartIdx % #Song.charts + 1
+	UseChart()
+	Song.baseHit = ReadHits()
+	Song.calibratedAt = os.clock()
+	Notif("Tidak ada hit terbaca, coba chart " .. Song.chartIdx .. "/" .. #Song.charts)
 end
 
 -- ========== PLAY ENGINE ==========
@@ -710,16 +773,40 @@ end
 
 local function BuildData()
 	Clear()
-	Section("DATA LAGU")
 	Section("KALIBRASI WAKTU")
 	Label(Row(40), "Tekan O (atau tombol ini) TEPAT saat lagu mulai hitungan 1.", UDim2.new(1, -24, 1, 0), UDim2.new(0, 12, 0, 0), 12, T.Sub)
 	Btn("Kalibrasi Sekarang (O)", function() Calibrate() end)
+
+	Section("TES INPUT")
+	Label(Row(52), "Tekan tombol lane pertama selama 0.4 detik lewat semua metode. Lihat apakah game mencatatnya sebagai hit (di HUD game), lepas dari timing lagu.",
+		UDim2.new(1, -24, 1, 0), UDim2.new(0, 12, 0, 0), 12, T.Sub).TextWrapped = true
+	Btn("Tes Tombol Sekarang", function()
+		if not Song.keys or not Song.keys[1] then return Notif("Tombol belum terdeteksi") end
+		local before = ReadHits()
+		Input.Down(Song.keys[1])
+		task.delay(0.4, function()
+			Input.Up(Song.keys[1])
+			task.delay(0.3, function()
+				local after = ReadHits()
+				if before and after and after > before then
+					Notif("Terbaca! hit " .. before .. " -> " .. after)
+				elseif after then
+					Notif("Tombol tertekan, hit TIDAK bertambah (" .. after .. ")")
+				else
+					Notif("Counter hit tidak ketemu di HUD")
+				end
+			end)
+		end)
+	end)
+
 	Section("DATA LAGU")
 	Btn("Baca Ulang Data", function() LoadSong() end)
 	Btn("Ganti Chart (kalau pencetan tidak cocok)", function()
 		if #Song.charts == 0 then return Notif("Belum ada chart") end
 		Song.chartIdx = Song.chartIdx % #Song.charts + 1
 		UseChart()
+		Song.baseHit = ReadHits()
+		Song.calibratedAt = os.clock()
 		Notif("Chart " .. Song.chartIdx .. "/" .. #Song.charts)
 	end)
 	local box = Box(S.Keys, "Tombol manual, mis: X C N M ,  (kosong = otomatis)")
@@ -796,15 +883,20 @@ task.spawn(function()
 		if S.Auto then
 			if not loaded and os.clock() - lastTry > 2.5 then LoadSong() end
 			pcall(SyncStep)
+			pcall(WatchdogStep)
 		end
 		local keys = {}
 		for i, k in ipairs(Song.keys or {}) do keys[i] = k.Name end
-		StatusLabel.Text = string.format("Auto: %s [P] | %s | offset %d ms | %d FPS",
-			S.Auto and "ON" or "OFF", Song.info, S.OffsetMs, math.floor(1 / avgDt + 0.5))
+		local hitNow = ReadHits()
+		StatusLabel.Text = string.format("Auto: %s [P] | %s | offset %d ms | %d FPS | hit %s",
+			S.Auto and "ON" or "OFF", Song.info, S.OffsetMs, math.floor(1 / avgDt + 0.5), hitNow and tostring(hitNow) or "?")
 		if StatusText then
-			StatusText.Text = string.format("Note: %d / %d   (chart %d/%d)\nTombol: %s\nHandler menu Esc: %d\nTekan O tepat saat hitungan 1 lagu dimulai",
+			StatusText.Text = string.format(
+				"Note terkirim: %d / %d   (chart %d/%d, ganti otomatis: %d)\nHit terbaca dari game: %s\nTombol: %s\nHandler menu Esc: %d\nTekan O tepat saat hitungan 1 lagu dimulai",
 				Song.notes and math.min(Song.idx - 1, #Song.notes) or 0, Song.notes and #Song.notes or 0,
-				Song.chartIdx, #Song.charts, table.concat(keys, " "), #Input.menuFns)
+				Song.chartIdx, #Song.charts, Song.switched,
+				hitNow and tostring(hitNow) or "tidak terbaca (coba Tes Tombol di tab Data)",
+				table.concat(keys, " "), #Input.menuFns)
 		end
 	end
 end)
